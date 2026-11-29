@@ -119,6 +119,19 @@ describe("PP-6 plan: kit + layout → pages", () => {
     assert.ok(!placed.some((i) => i.slot === "PHOTO_S" && i.n > 2));
   });
 
+  test("only the wishing cards, no photos (29 Nov 2026): the card pages alone", () => {
+    const kit = fullKit();
+    kit.photos = [];
+    for (const id of ["BORDERLESS_2", "SAFE_3"] as const) {
+      const pages = planPrintPages([kit], PRINT_LAYOUTS[id], DEFAULT_PRINT_SIZES, INFO);
+      const placed = pages.flatMap((pg) => pg.images);
+      assert.equal(placed.length, 2, `${id}: both cards and nothing else`);
+      assert.ok(placed.every((i) => i.kind === "card"));
+      assert.ok(pages.every((pg) => pg.images.length > 0), `${id}: no empty page`);
+      for (const pg of pages) assertPageGeometry(pg, PRINT_LAYOUTS[id], DEFAULT_PRINT_SIZES);
+    }
+  });
+
   test("two kits: each starts on a new page, pages counted per kit", () => {
     const pages = planPrintPages([fullKit("a"), fullKit("b")], PRINT_LAYOUTS.BORDERLESS_2, DEFAULT_PRINT_SIZES, INFO);
     assert.equal(pages.length, 4);

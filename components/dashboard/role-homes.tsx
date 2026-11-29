@@ -582,8 +582,10 @@ export async function TeamLeaderHome({
 // ---------- Packing home ----------
 
 export async function PackingHome({ userName }: { userName: string }) {
-  const [queueCount, oldest, queue, stock] = await Promise.all([
+  const [queueCount, packedCount, oldest, queue, stock] = await Promise.all([
     prisma.order.count({ where: { status: "CONFIRMED" } }),
+    // 29 Nov 2026 — packed, waiting to be sent to the courier (Packing queue).
+    prisma.order.count({ where: { status: "PACKED" } }),
     prisma.order.findFirst({
       where: { status: "CONFIRMED" },
       orderBy: { createdAt: "asc" },
@@ -607,13 +609,20 @@ export async function PackingHome({ userName }: { userName: string }) {
         </p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
           label="Orders to pack"
           value={queueCount}
           sub="CONFIRMED, oldest first"
           tone={queueCount > 0 ? "warning" : "default"}
           href="/packing"
+        />
+        <StatTile
+          label="Packed, not sent"
+          value={packedCount}
+          sub="waiting for the courier"
+          tone={packedCount > 0 ? "warning" : "default"}
+          href="/packing?tab=packed"
         />
         <StatTile
           label="Oldest waiting"

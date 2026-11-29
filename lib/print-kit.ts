@@ -93,26 +93,38 @@ export interface KitProgress {
 /**
  * The kit's photo count is the frame's MAXIMUM, not a requirement: many
  * customers send fewer (12 for a 14-photo frame) and the frame works with
- * them, so one photo is enough to print — empty slots are simply left out of
- * the PDF. Every card the kit has is still required.
+ * them — empty slots are simply left out of the PDF. Since 29 Nov 2026 photos
+ * are fully optional when the kit has cards: a customer may send no photos at
+ * all, only the wishing card(s), and the cards still print. Every card the kit
+ * has is still required; a photos-only kit still needs one photo (else there
+ * is nothing to print). With nothing in yet the label stays "Photos pending".
  */
 export function kitProgress(kit: PrintKitSpec, photos: number, cards: number): KitProgress {
   const photosNeeded = printKitPhotoCount(kit);
   const cardsNeeded = kit.cards.length;
-  const photosMin = photosNeeded > 0 ? 1 : 0;
+  const photosMin = photosNeeded > 0 && cardsNeeded === 0 ? 1 : 0;
   const state: KitState =
-    photos < photosMin ? "PHOTOS_PENDING" : cards < cardsNeeded ? "CARDS_PENDING" : "READY";
+    photos < photosMin
+      ? "PHOTOS_PENDING"
+      : cards < cardsNeeded
+        ? photos === 0 && cards === 0 && photosNeeded > 0
+          ? "PHOTOS_PENDING"
+          : "CARDS_PENDING"
+        : "READY";
   return { photos, photosNeeded, cards, cardsNeeded, state };
 }
 
 /** "Photos pending 0/14" · "Cards pending 1/2" · "Ready to print" ·
- *  "Ready to print · 12/14 photos" (+ Bangla). */
+ *  "Ready to print · 12/14 photos" · "Ready to print · cards only" (+ Bangla). */
 export function kitProgressLabel(p: KitProgress): { en: string; bn: string } {
   if (p.state === "PHOTOS_PENDING") {
     return { en: `Photos pending ${p.photos}/${p.photosNeeded}`, bn: `ছবি বাকি ${p.photos}/${p.photosNeeded}` };
   }
   if (p.state === "CARDS_PENDING") {
     return { en: `Cards pending ${p.cards}/${p.cardsNeeded}`, bn: `কার্ড বাকি ${p.cards}/${p.cardsNeeded}` };
+  }
+  if (p.photos === 0 && p.photosNeeded > 0) {
+    return { en: "Ready to print · cards only", bn: "প্রিন্টের জন্য তৈরি · শুধু কার্ড" };
   }
   if (p.photos < p.photosNeeded) {
     return {

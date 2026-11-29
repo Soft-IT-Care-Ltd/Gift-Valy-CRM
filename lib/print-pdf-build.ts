@@ -74,8 +74,9 @@ function infoFor(o: OrderForPrint): InfoForPrint {
   };
 }
 
-/** The kit can be printed: at least one photo (up to the frame's count —
- *  empty slots are left out of the PDF) and every card (kitProgress). */
+/** The kit can be printed (kitProgress): every card, plus any number of
+ *  photos up to the frame's count — none at all next to cards, one in a
+ *  photos-only kit. Empty slots are left out of the PDF. */
 export function kitIsComplete(k: { spec: unknown; photoCount: number; cardCount: number }): boolean {
   const spec = normalizePrintKit(k.spec);
   return !!spec && kitProgress(spec, k.photoCount, k.cardCount).state === "READY";

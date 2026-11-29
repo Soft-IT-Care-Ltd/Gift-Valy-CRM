@@ -21,7 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatDate, formatDateTime } from "@/lib/format";
+import { formatDate, formatDateTime, money } from "@/lib/format";
 import { PACKED_UNPRINTED_WARNING, type OrderPrintStatus } from "@/lib/print-kit";
 import { PrintBar } from "@/components/orders/print/print-bar";
 import {
@@ -29,6 +29,18 @@ import {
   openInvoicesPrintJob,
 } from "@/components/orders/print/invoice-print-job";
 import { ORDER_STATUS_LABELS, type OrderStatusValue } from "@/lib/order-constants";
+import {
+  COURIER_STATUS_LABELS,
+  displayedCourierStatus,
+  type CourierStatusValue,
+} from "@/lib/courier-constants";
+import { cn } from "@/lib/utils";
+import { ExternalLink, PackageCheck, RefreshCw, Truck } from "lucide-react";
+import { PackingSendDialog, type SendTarget } from "@/components/packing/packing-send-dialog";
+import {
+  ReturnReceiveDialog,
+  type ReceiveTarget,
+} from "@/components/orders/return-receive-dialog";
 
 export interface PickLine {
   sku: string;
@@ -80,9 +92,10 @@ export interface PackingOrder {
 /** PP-7 — the order's print state (shared with the order page). */
 export type PackingPrint = OrderPrintStatus;
 
-/** ROUND3 R3-3 — an order already packed and on its way (Packed, Handed to
- *  courier, In transit): what Packing needs to find it and reprint its
- *  invoice. No money, no customer abroad phone. */
+/** ROUND3 R3-3 — an order already packed and on its way. 29 Nov 2026: one
+ *  shape for the Packed, With courier and Returns tabs, with the courier's
+ *  side of the parcel. No money — except the COD on Packed rows (what the
+ *  courier collects, also on the invoice). */
 export interface ShippingOrder {
   id: number;
   orderNo: string;
@@ -90,24 +103,109 @@ export interface ShippingOrder {
   recipientName: string;
   recipientPhoneBd: string;
   area: string;
+  address: string;
   deliveryDateMode: "ASAP" | "ANY_DAY" | "FIXED";
   requestedDeliveryDate: string | null;
   items: string[];
+  /** Packed rows only (the send dialog shows it); null elsewhere. */
+  codAmount: number | null;
+  shipment: ShippingShipment | null;
 }
 
-type Tab = "pack" | "shipping";
+export interface ShippingShipment {
+  id: number;
+  courier: string;
+  trackingNo: string | null;
+  trackingUrl: string | null;
+  viaSteadfast: boolean;
+  courierStatus: CourierStatusValue | null;
+  riderName: string | null;
+  riderPhone: string | null;
+  handoverDate: string;
+  returnReceivedAt: string | null;
+  updatedAt: string;
+}
+
+export type PackingTab = "pack" | "packed" | "courier" | "returns";
+
+const TAB_LABELS: Record<PackingTab, string> = {
+  pack: "To pack",
+  packed: "Packed",
+  courier: "With courier",
+  returns: "Returns",
+};
+
+const COURIER_STATUS_BADGE: Record<CourierStatusValue, string> = {
+  PENDING: "bg-slate-100 text-slate-700",
+  ASSIGNED: "bg-sky-100 text-sky-800",
+  DELIVERY_APPROVAL_PENDING: "bg-violet-100 text-violet-800",
+  RETURN_APPROVAL_PENDING: "bg-orange-100 text-orange-800",
+};
+
+function deliverLabel(o: { deliveryDateMode: ShippingOrder["deliveryDateMode"]; requestedDeliveryDate: string | null }) {
+  if (o.deliveryDateMode === "FIXED" && o.requestedDeliveryDate) return formatDate(o.requestedDeliveryDate);
+  return o.deliveryDateMode === "ASAP" ? "ASAP" : "Any day";
+}
+
+/** Courier · tracking (linked when the courier gave a page) · rider. */
+function CourierCell({ s }: { s: ShippingShipment | null }) {
+  if (!s) return <span className="text-xs text-muted-foreground">No courier entry</span>;
+  const hasRider = !!s.riderName;
+  return (
+    <div className="text-sm">
+      <div>
+        {s.courier}
+        {s.trackingNo && (
+          <>
+            {" · "}
+            {s.trackingUrl ? (
+              <a
+                href={s.trackingUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-0.5 font-mono text-xs underline underline-offset-2"
+              >
+                {s.trackingNo}
+                <ExternalLink className="size-3" />
+              </a>
+            ) : (
+              <span className="font-mono text-xs">{s.trackingNo}</span>
+            )}
+          </>
+        )}
+      </div>
+      <div className="text-xs text-muted-foreground">
+        Handed {formatDate(s.handoverDate)}
+        {hasRider ? ` · Rider ${s.riderName}${s.riderPhone ? ` (${s.riderPhone})` : ""}` : ""}
+      </div>
+    </div>
+  );
+}
 
 export function PackingQueueClient({
   queue,
-  shipping,
-  shippingCapped,
+  packed,
+  withCourier,
+  returns,
+  capped,
+  initialTab,
+  canShip,
+  steadfastEnabled,
+  lastSyncAt,
   canPrint,
   canPrintInvoices,
   borderless,
 }: {
   queue: PackingOrder[];
-  shipping: ShippingOrder[];
-  shippingCapped: boolean;
+  packed: ShippingOrder[];
+  withCourier: ShippingOrder[];
+  returns: ShippingOrder[];
+  capped: { packed: boolean; courier: boolean; returns: boolean };
+  initialTab: PackingTab;
+  /** 29 Nov 2026 — courier.ship / courier.manage: send to Steadfast + sync. */
+  canShip: boolean;
+  steadfastEnabled: boolean;
+  lastSyncAt: string | null;
   canPrint: boolean;
   /** R3-3 — single + bulk invoice print (invoice.print with orders.pack). */
   canPrintInvoices: boolean;
@@ -115,19 +213,45 @@ export function PackingQueueClient({
 }) {
   const router = useRouter();
   const [packingId, setPackingId] = useState<number | null>(null);
-  const [tab, setTab] = useState<Tab>("pack");
-  // Selection for the bulk print — per tab, cleared when the tab changes.
+  const [tab, setTab] = useState<PackingTab>(initialTab);
+  // Selection for the bulk actions — per tab, cleared when the tab changes.
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [openingId, setOpeningId] = useState<number | null>(null);
   const [bulkPrinting, setBulkPrinting] = useState(false);
+  const [sendTargets, setSendTargets] = useState<SendTarget[] | null>(null);
+  const [receiveTargets, setReceiveTargets] = useState<ReceiveTarget[] | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncedAt, setSyncedAt] = useState<string | null>(lastSyncAt);
 
-  const tabIds = tab === "pack" ? queue.map((o) => o.id) : shipping.map((o) => o.id);
+  const rowsFor: Record<Exclude<PackingTab, "pack">, ShippingOrder[]> = {
+    packed,
+    courier: withCourier,
+    returns,
+  };
+  const tabRows = tab === "pack" ? null : rowsFor[tab];
+  const tabIds = tab === "pack" ? queue.map((o) => o.id) : tabRows!.map((o) => o.id);
   const selectedIds = tabIds.filter((id) => selected.has(id));
   const allSelected = tabIds.length > 0 && selectedIds.length === tabIds.length;
 
-  function switchTab(next: Tab) {
+  const canSend = canShip && steadfastEnabled;
+  // Returned orders are outside the Packing invoice reach (R3-3) — no print there.
+  const printHere = canPrintInvoices && tab !== "returns";
+  const selectable =
+    printHere || (tab === "packed" && canSend) || tab === "returns";
+
+  const counts: Record<PackingTab, string> = {
+    pack: String(queue.length),
+    packed: `${packed.length}${capped.packed ? "+" : ""}`,
+    courier: `${withCourier.length}${capped.courier ? "+" : ""}`,
+    returns: `${returns.length}${capped.returns ? "+" : ""}`,
+  };
+
+  function switchTab(next: PackingTab) {
     setTab(next);
     setSelected(new Set());
+    // Keep the tab in the address so a refresh (or a link) lands on it.
+    const url = next === "pack" ? "/packing" : `/packing?tab=${next}`;
+    window.history.replaceState(null, "", url);
   }
   function toggle(id: number, on: boolean) {
     setSelected((prev) => {
@@ -155,6 +279,55 @@ export function PackingQueueClient({
     }
   }
 
+  function toSendTarget(o: ShippingOrder): SendTarget {
+    return {
+      id: o.id,
+      orderNo: o.orderNo,
+      recipientName: o.recipientName,
+      recipientPhoneBd: o.recipientPhoneBd,
+      address: o.address,
+      codAmount: o.codAmount ?? 0,
+    };
+  }
+  function sendSelected() {
+    const rows = packed.filter((o) => selected.has(o.id));
+    if (rows.length > 0) setSendTargets(rows.map(toSendTarget));
+  }
+  function receive(rows: ShippingOrder[]) {
+    const targets = rows
+      .filter((o) => o.shipment && !o.shipment.returnReceivedAt)
+      .map((o) => ({ orderId: o.id, orderNo: o.orderNo, shipmentId: o.shipment!.id }));
+    if (targets.length === 0) {
+      toast.error("No receivable returns selected (each needs a courier entry)");
+      return;
+    }
+    setReceiveTargets(targets);
+  }
+
+  async function syncNow() {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const res = await fetch("/api/couriers/steadfast/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ statuses: ["HANDED_TO_COURIER", "IN_TRANSIT"], force: true }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(data?.error ?? "Sync failed");
+        return;
+      }
+      setSyncedAt(new Date().toISOString());
+      toast.success(
+        `Synced — ${data.polled} parcel${data.polled === 1 ? "" : "s"} checked, ${data.changed} updated`
+      );
+      router.refresh();
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   async function markPacked(order: PackingOrder) {
     // PP-7 — not-printed photos/cards: a warning, never a block.
     const unprinted = order.print && order.print.state !== "PRINTED";
@@ -172,45 +345,68 @@ export function PackingQueueClient({
       toast.error(data?.error ?? "Failed to mark as packed");
       return;
     }
-    toast.success(`${order.orderNo} packed — stock deducted`);
+    toast.success(
+      canSend
+        ? `${order.orderNo} packed — stock deducted. Send it from the Packed tab.`
+        : `${order.orderNo} packed — stock deducted`
+    );
     router.refresh();
   }
+
+  const subtitle: Record<PackingTab, string> = {
+    pack:
+      queue.length === 0
+        ? "No confirmed orders waiting to be packed."
+        : `${queue.length} confirmed order${queue.length === 1 ? "" : "s"} waiting — ASAP first, then fixed dates, then flexible.`,
+    packed:
+      packed.length === 0
+        ? "No packed orders waiting for the courier."
+        : canSend
+          ? `${packed.length} packed order${packed.length === 1 ? "" : "s"} waiting for the courier — select and send to Steadfast.`
+          : `${packed.length} packed order${packed.length === 1 ? "" : "s"} waiting for the courier.`,
+    courier:
+      withCourier.length === 0
+        ? "No parcels with the courier right now."
+        : `${withCourier.length} parcel${withCourier.length === 1 ? "" : "s"} handed to the courier or in transit — oldest handover first. Steadfast updates these by itself.`,
+    returns:
+      returns.length === 0
+        ? "No returns waiting to be received."
+        : `${returns.length} return${returns.length === 1 ? "" : "s"} coming back — receive each one when it arrives (OK items go back to stock, damaged ones are logged).`,
+  };
 
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-bold">Packing Queue</h1>
-        <p className="text-sm text-muted-foreground">
-          {tab === "pack"
-            ? queue.length === 0
-              ? "No confirmed orders waiting to be packed."
-              : `${queue.length} confirmed order${queue.length === 1 ? "" : "s"} waiting — ASAP first, then fixed dates, then flexible.`
-            : shipping.length === 0
-              ? "No packed orders on their way."
-              : `${shipping.length} order${shipping.length === 1 ? "" : "s"} packed or with the courier — newest first.`}
-        </p>
+        <p className="text-sm text-muted-foreground">{subtitle[tab]}</p>
       </div>
 
-      {/* R3-3 — tabs + the bulk invoice print for the selected rows */}
+      {/* R3-3 tabs + the bulk actions of the active tab */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex rounded-md border p-0.5">
-          <Button
-            size="sm"
-            variant={tab === "pack" ? "default" : "ghost"}
-            onClick={() => switchTab("pack")}
-          >
-            To pack ({queue.length})
-          </Button>
-          <Button
-            size="sm"
-            variant={tab === "shipping" ? "default" : "ghost"}
-            onClick={() => switchTab("shipping")}
-          >
-            Packed &amp; with courier ({shipping.length}
-            {shippingCapped ? "+" : ""})
-          </Button>
+        <div className="inline-flex flex-wrap rounded-md border p-0.5">
+          {(Object.keys(TAB_LABELS) as PackingTab[]).map((t) => (
+            <Button
+              key={t}
+              size="sm"
+              variant={tab === t ? "default" : "ghost"}
+              onClick={() => switchTab(t)}
+            >
+              {TAB_LABELS[t]} ({counts[t]})
+            </Button>
+          ))}
         </div>
-        {canPrintInvoices && tabIds.length > 0 && (
+        {tab === "courier" && canSend && withCourier.length > 0 && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">
+              {syncedAt ? `Last synced ${formatDateTime(syncedAt)}` : "Not synced yet"}
+            </span>
+            <Button size="sm" variant="outline" onClick={syncNow} disabled={syncing}>
+              <RefreshCw className={cn("mr-1.5 size-3.5", syncing && "animate-spin")} />
+              {syncing ? "Syncing…" : "Sync now"}
+            </Button>
+          </div>
+        )}
+        {selectable && tabIds.length > 0 && (
           <>
             <label className="ml-auto flex items-center gap-2 text-sm">
               <Checkbox
@@ -222,43 +418,78 @@ export function PackingQueueClient({
               />
               Select all
             </label>
-            <Button
-              variant="outline"
-              onClick={printSelected}
-              disabled={selectedIds.length === 0 || bulkPrinting}
-            >
-              {bulkPrinting
-                ? "Preparing…"
-                : `Print invoices (${selectedIds.length})`}
-            </Button>
+            {tab === "packed" && canSend && (
+              <Button onClick={sendSelected} disabled={selectedIds.length === 0}>
+                <Truck className="mr-1.5 size-4" />
+                Send to Steadfast ({selectedIds.length})
+              </Button>
+            )}
+            {tab === "returns" && (
+              <Button
+                onClick={() => receive(returns.filter((o) => selected.has(o.id)))}
+                disabled={selectedIds.length === 0}
+              >
+                <PackageCheck className="mr-1.5 size-4" />
+                Receive ({selectedIds.length})
+              </Button>
+            )}
+            {printHere && (
+              <Button
+                variant="outline"
+                onClick={printSelected}
+                disabled={selectedIds.length === 0 || bulkPrinting}
+              >
+                {bulkPrinting
+                  ? "Preparing…"
+                  : `Print invoices (${selectedIds.length})`}
+              </Button>
+            )}
           </>
         )}
       </div>
 
-      {tab === "shipping" && (
+      {tab === "packed" && canShip && !steadfastEnabled && packed.length > 0 && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          The Steadfast integration is switched off, so orders can&apos;t be sent from here.
+          Ask the Admin to turn it on (Courier page).
+        </p>
+      )}
+
+      {tabRows && (
         <Card>
           <CardContent className="pt-6">
-            {shipping.length === 0 ? (
+            {tabRows.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                Nothing packed or with the courier right now.
+                {tab === "packed"
+                  ? "Nothing packed and waiting right now."
+                  : tab === "courier"
+                    ? "Nothing with the courier right now."
+                    : "No returns to receive."}
               </p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    {canPrintInvoices && <TableHead className="w-8" />}
+                    {selectable && <TableHead className="w-8" />}
                     <TableHead>Order</TableHead>
-                    <TableHead>Status</TableHead>
+                    {tab === "courier" && <TableHead>Status</TableHead>}
                     <TableHead>To</TableHead>
                     <TableHead>Items</TableHead>
-                    <TableHead>Deliver</TableHead>
-                    {canPrintInvoices && <TableHead />}
+                    {tab === "packed" ? (
+                      <>
+                        <TableHead>Deliver</TableHead>
+                        <TableHead className="text-right">COD</TableHead>
+                      </>
+                    ) : (
+                      <TableHead>Courier</TableHead>
+                    )}
+                    <TableHead />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {shipping.map((o) => (
+                  {tabRows.map((o) => (
                     <TableRow key={o.id}>
-                      {canPrintInvoices && (
+                      {selectable && (
                         <TableCell>
                           <Checkbox
                             checked={selected.has(o.id)}
@@ -270,11 +501,24 @@ export function PackingQueueClient({
                       <TableCell className="font-medium whitespace-nowrap">
                         {o.orderNo}
                       </TableCell>
-                      <TableCell>
-                        <Badge variant="outline">
-                          {ORDER_STATUS_LABELS[o.status]}
-                        </Badge>
-                      </TableCell>
+                      {tab === "courier" && (
+                        <TableCell>
+                          <div className="flex flex-col items-start gap-1">
+                            <Badge variant="outline">{ORDER_STATUS_LABELS[o.status]}</Badge>
+                            {o.status === "IN_TRANSIT" && o.shipment && (() => {
+                              const cs = displayedCourierStatus(
+                                o.shipment.courierStatus,
+                                !!o.shipment.riderName
+                              );
+                              return (
+                                <Badge variant="outline" className={cn("whitespace-nowrap", COURIER_STATUS_BADGE[cs])}>
+                                  {COURIER_STATUS_LABELS[cs]}
+                                </Badge>
+                              );
+                            })()}
+                          </div>
+                        </TableCell>
+                      )}
                       <TableCell className="text-sm">
                         {o.recipientName}
                         <span className="block text-xs text-muted-foreground">
@@ -285,39 +529,74 @@ export function PackingQueueClient({
                       <TableCell className="max-w-[320px] text-sm">
                         {o.items.join(", ")}
                       </TableCell>
-                      <TableCell className="text-sm whitespace-nowrap">
-                        {o.deliveryDateMode === "FIXED" && o.requestedDeliveryDate
-                          ? formatDate(o.requestedDeliveryDate)
-                          : o.deliveryDateMode === "ASAP"
-                            ? "ASAP"
-                            : "Any day"}
-                      </TableCell>
-                      {canPrintInvoices && (
-                        <TableCell className="text-right">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => printOne(o.id, o.orderNo)}
-                            disabled={openingId === o.id}
-                          >
-                            {openingId === o.id ? "Opening…" : "Print invoice"}
-                          </Button>
+                      {tab === "packed" ? (
+                        <>
+                          <TableCell className="text-sm whitespace-nowrap">
+                            {deliverLabel(o)}
+                          </TableCell>
+                          <TableCell className="text-right text-sm whitespace-nowrap">
+                            {money(o.codAmount ?? 0)}
+                          </TableCell>
+                        </>
+                      ) : (
+                        <TableCell>
+                          <CourierCell s={o.shipment} />
                         </TableCell>
                       )}
+                      <TableCell className="text-right">
+                        <div className="flex justify-end gap-2">
+                          {tab === "packed" && canSend && (
+                            <Button size="sm" onClick={() => setSendTargets([toSendTarget(o)])}>
+                              Send to Steadfast
+                            </Button>
+                          )}
+                          {tab === "returns" && o.shipment && (
+                            <Button size="sm" onClick={() => receive([o])}>
+                              Receive
+                            </Button>
+                          )}
+                          {printHere && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => printOne(o.id, o.orderNo)}
+                              disabled={openingId === o.id}
+                            >
+                              {openingId === o.id ? "Opening…" : "Print invoice"}
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
             )}
-            {shippingCapped && (
+            {tab !== "pack" && capped[tab] && (
               <p className="mt-2 text-xs text-muted-foreground">
-                Showing the newest {shipping.length}.
+                Showing the first {tabRows.length}.
               </p>
             )}
           </CardContent>
         </Card>
       )}
 
+      <PackingSendDialog
+        targets={sendTargets}
+        onClose={() => setSendTargets(null)}
+        onSent={() => {
+          setSelected(new Set());
+          router.refresh();
+        }}
+      />
+      <ReturnReceiveDialog
+        targets={receiveTargets}
+        onClose={() => setReceiveTargets(null)}
+        onDone={() => {
+          setSelected(new Set());
+          router.refresh();
+        }}
+      />
       {tab === "pack" && queue.map((o) => {
         const shortage = o.pickList.some((l) => (l.onHand ?? 0) < l.qty);
         return (

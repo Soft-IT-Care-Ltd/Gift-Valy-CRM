@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requirePermission, apiError, AuthzError } from "@/lib/authz";
+import { requireUser, apiError, AuthzError } from "@/lib/authz";
+import { getEffectivePermissions } from "@/lib/rbac";
+import { courierShipAccess } from "@/lib/courier-ship";
 import { logAudit } from "@/lib/audit";
 import { getSteadfastIntegration } from "@/lib/steadfast-integration";
 import {
@@ -11,7 +13,8 @@ import {
 // "Send to Steadfast" from the Orders CONFIRMED and PACKED tabs
 // (STEADFAST_INTEGRATION.md §2 + CORRECTIONS Orders §6j — confirmed orders
 // auto-pack first). Single or multi-select. Requires courier.manage AND an
-// enabled integration. `overrides` carries the send dialog's per-order zone +
+// enabled integration — or courier.ship (the Packing queue, 29 Nov 2026),
+// which sends PACKED orders only (lib/courier-ship.ts). `overrides` carries the send dialog's per-order zone +
 // weight for the courier cost estimate (CORRECTIONS Courier §1).
 const bodySchema = z.object({
   orderIds: z.array(z.number().int().positive()).min(1).max(500),
@@ -31,7 +34,9 @@ const bodySchema = z.object({
 
 export async function POST(req: Request) {
   try {
-    const session = await requirePermission("courier.manage");
+    const session = await requireUser();
+    const access = courierShipAccess(await getEffectivePermissions(session.user.id));
+    if (!access) throw new AuthzError(403, "Missing permission: courier.manage");
     const { orderIds, overrides } = bodySchema.parse(await req.json());
 
     const integration = await getSteadfastIntegration();
@@ -51,7 +56,8 @@ export async function POST(req: Request) {
       orderIds,
       integration,
       session.user.id,
-      overrideMap
+      overrideMap,
+      { packedOnly: access === "packing" }
     );
 
     await logAudit({
@@ -62,6 +68,7 @@ export async function POST(req: Request) {
         requested: orderIds.length,
         succeeded: results.filter((r) => r.ok).length,
         failed: results.filter((r) => !r.ok).length,
+        via: access === "packing" ? "packing_queue" : "orders",
       },
     });
 

@@ -517,6 +517,24 @@ describe("PP-4 kit progress + the order-list badge", () => {
     assert.equal(kitProgress({ photos: { PHOTO_L: 0, PHOTO_S: 0 }, cards: ["CARD_1"] }, 0, 1).state, "READY");
   });
 
+  test("29 Nov 2026 — no photos, only the wishing cards: ready to print", () => {
+    assert.equal(kitProgress(KIT, 0, 2).state, "READY");
+    assert.equal(kitProgressLabel(kitProgress(KIT, 0, 2)).en, "Ready to print · cards only");
+    assert.equal(kitProgressLabel(kitProgress(KIT, 0, 2)).bn, "প্রিন্টের জন্য তৈরি · শুধু কার্ড");
+    // Every card is still required — one of two is not enough.
+    assert.equal(kitProgressLabel(kitProgress(KIT, 0, 1)).en, "Cards pending 1/2");
+    // Nothing in yet still reads as photos pending.
+    assert.equal(kitProgressLabel(kitProgress(KIT, 0, 0)).en, "Photos pending 0/14");
+    // A photos-only kit still needs one photo — else nothing would print.
+    const photosOnly = { photos: { PHOTO_L: 10, PHOTO_S: 4 }, cards: [] };
+    assert.equal(kitProgress(photosOnly, 0, 0).state, "PHOTOS_PENDING");
+    assert.equal(kitProgress(photosOnly, 1, 0).state, "READY");
+    // The order badge agrees.
+    assert.equal(orderPrintSummary([k("READY", 0, 2)])?.state, "READY");
+    assert.equal(orderPrintSummary([k("READY", 0, 2)])?.label, "Ready to print · cards only");
+    assert.equal(orderPrintSummary([k("PENDING", 0, 1)])?.label, "Cards pending 1/2");
+  });
+
   const k = (status: string, photoCount: number, cardCount: number, orphanedAt: Date | null = null) => ({
     status,
     photoCount,

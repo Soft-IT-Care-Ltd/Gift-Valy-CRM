@@ -18,6 +18,9 @@ import { getPrintSettings } from "@/lib/settings";
 import { orderPrintStatus } from "@/lib/print-kit";
 import { PRINT_LAYOUTS } from "@/lib/print-layouts";
 import { orderViewScope } from "@/lib/orders";
+import { courierShipAccess } from "@/lib/courier-ship";
+import { getSteadfastIntegration } from "@/lib/steadfast-integration";
+import { joinAddress } from "@/lib/order-constants";
 import {
   PACKING_PRINT_STATUSES,
   canPrintInvoices,
@@ -27,14 +30,61 @@ import {
   PackingQueueClient,
   type BreakdownLine,
   type PackingOrder,
+  type PackingTab,
   type PickLine,
   type ShippingOrder,
 } from "@/components/packing/packing-queue-client";
 
-// ROUND3 R3-3 — the "Packed & with courier" tab: the rest of the Packing
-// queue's statuses, newest first, capped (only what's still on its way).
-const SHIPPING_STATUSES = PACKING_PRINT_STATUSES.filter((s) => s !== "CONFIRMED");
+// ROUND3 R3-3 — after "To pack", the rest of the Packing queue's statuses.
+// 29 Nov 2026 — split into Packed (send to the courier), With courier
+// (Handed to courier + In transit, oldest handover first) and Returns (back
+// from the courier, not yet received). Each list is capped.
+const COURIER_STATUSES = PACKING_PRINT_STATUSES.filter(
+  (s) => s === "HANDED_TO_COURIER" || s === "IN_TRANSIT"
+);
 const SHIPPING_LIMIT = 200;
+const PACKING_TABS: PackingTab[] = ["pack", "packed", "courier", "returns"];
+
+// The fields every after-packing row shows — names, picks, recipient, area,
+// the courier's side of the parcel. No money (the COD is added for Packed
+// rows only: it is what the courier collects, printed on the invoice too).
+const shippingSelect = {
+  id: true,
+  orderNo: true,
+  status: true,
+  recipientName: true,
+  recipientPhoneBd: true,
+  deliveryAddress: true,
+  district: true,
+  thana: true,
+  deliveryDateMode: true,
+  requestedDeliveryDate: true,
+  codAmount: true,
+  items: {
+    select: {
+      qty: true,
+      customName: true,
+      choiceSelections: true,
+      product: { select: { name: true } },
+      package: { select: { name: true } },
+    },
+  },
+  shipment: {
+    select: {
+      id: true,
+      trackingNo: true,
+      trackingUrl: true,
+      consignmentId: true,
+      courierStatus: true,
+      riderName: true,
+      riderPhone: true,
+      handoverDate: true,
+      returnReceivedAt: true,
+      updatedAt: true,
+      courier: { select: { name: true } },
+    },
+  },
+} as const;
 
 export const dynamic = "force-dynamic";
 
@@ -47,10 +97,18 @@ export const dynamic = "force-dynamic";
 // every choice group, and each product's own packing materials. Marking PACKED
 // deducts stock and freezes cost snapshots via the status API. No cost fields
 // are exposed here.
-export default async function PackingQueuePage() {
+export default async function PackingQueuePage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | undefined>>;
+}) {
   const session = await requirePagePermission("orders.pack");
+  const params = await searchParams;
+  const initialTab = PACKING_TABS.includes(params.tab as PackingTab)
+    ? (params.tab as PackingTab)
+    : "pack";
 
-  const [orders, catalog, productMeta, permissions, printSettings, shippingRows] = await Promise.all([
+  const [orders, catalog, productMeta, permissions, printSettings, packedRows, courierRows, returnRows, integration] = await Promise.all([
     prisma.order.findMany({
       where: { status: "CONFIRMED" },
       orderBy: { createdAt: "asc" },
@@ -82,32 +140,31 @@ export default async function PackingQueuePage() {
       .then((rows) => new Map(rows.map((r) => [r.id, r]))),
     getEffectivePermissions(session.user.id),
     getPrintSettings(),
-    // Same fields the queue shows — names, picks, recipient, area. No money.
+    // Packed — waiting for the courier, oldest first (sorted below like the queue).
     prisma.order.findMany({
-      where: { status: { in: SHIPPING_STATUSES } },
-      orderBy: { createdAt: "desc" },
+      where: { status: "PACKED" },
+      orderBy: { createdAt: "asc" },
       take: SHIPPING_LIMIT + 1,
-      select: {
-        id: true,
-        orderNo: true,
-        status: true,
-        recipientName: true,
-        recipientPhoneBd: true,
-        district: true,
-        thana: true,
-        deliveryDateMode: true,
-        requestedDeliveryDate: true,
-        items: {
-          select: {
-            qty: true,
-            customName: true,
-            choiceSelections: true,
-            product: { select: { name: true } },
-            package: { select: { name: true } },
-          },
-        },
-      },
+      select: shippingSelect,
     }),
+    // With courier — oldest handover first, so a parcel sitting long is on top.
+    prisma.order.findMany({
+      where: { status: { in: COURIER_STATUSES } },
+      orderBy: [{ shipment: { handoverDate: "asc" } }, { createdAt: "asc" }],
+      take: SHIPPING_LIMIT + 1,
+      select: shippingSelect,
+    }),
+    // Returns — back from the courier and not yet received (§6n inspection).
+    prisma.order.findMany({
+      where: {
+        status: "RETURNED",
+        OR: [{ shipment: { is: null } }, { shipment: { is: { returnReceivedAt: null } } }],
+      },
+      orderBy: { updatedAt: "desc" },
+      take: SHIPPING_LIMIT + 1,
+      select: shippingSelect,
+    }),
+    getSteadfastIntegration(),
   ]);
 
   // Who printed — one lookup for the whole queue.
@@ -270,13 +327,17 @@ export default async function PackingQueuePage() {
       a.createdAt.localeCompare(b.createdAt)
   );
 
-  const shipping: ShippingOrder[] = shippingRows.slice(0, SHIPPING_LIMIT).map((o) => ({
+  const toShipping = (
+    o: (typeof packedRows)[number],
+    withCod: boolean
+  ): ShippingOrder => ({
     id: o.id,
     orderNo: o.orderNo,
     status: o.status,
     recipientName: o.recipientName,
     recipientPhoneBd: o.recipientPhoneBd,
     area: [o.thana, o.district].filter(Boolean).join(", "),
+    address: joinAddress(o.deliveryAddress, o.thana, o.district),
     deliveryDateMode: o.deliveryDateMode,
     requestedDeliveryDate: o.requestedDeliveryDate
       ? o.requestedDeliveryDate.toISOString().slice(0, 10)
@@ -286,7 +347,37 @@ export default async function PackingQueuePage() {
       const name = it.product?.name ?? it.package?.name ?? it.customName ?? "(custom)";
       return `${it.qty} × ${name}${picks.length > 0 ? ` (${picks.map((p) => p.name).join(", ")})` : ""}`;
     }),
-  }));
+    codAmount: withCod ? Number(o.codAmount) : null,
+    shipment: o.shipment
+      ? {
+          id: o.shipment.id,
+          courier: o.shipment.courier.name,
+          trackingNo: o.shipment.trackingNo,
+          trackingUrl: o.shipment.trackingUrl,
+          viaSteadfast: o.shipment.consignmentId != null,
+          courierStatus: o.shipment.courierStatus,
+          riderName: o.shipment.riderName,
+          riderPhone: o.shipment.riderPhone,
+          handoverDate: o.shipment.handoverDate.toISOString().slice(0, 10),
+          returnReceivedAt: o.shipment.returnReceivedAt?.toISOString() ?? null,
+          updatedAt: o.shipment.updatedAt.toISOString(),
+        }
+      : null,
+  });
+
+  const packed = packedRows.slice(0, SHIPPING_LIMIT).map((o) => toShipping(o, true));
+  // Same delivery priority as the queue: ASAP, fixed dates earliest, any day.
+  packed.sort(
+    (a, b) =>
+      modeRank[a.deliveryDateMode] - modeRank[b.deliveryDateMode] ||
+      (a.requestedDeliveryDate ?? "").localeCompare(b.requestedDeliveryDate ?? "")
+  );
+  const withCourier = courierRows.slice(0, SHIPPING_LIMIT).map((o) => toShipping(o, false));
+  const returns = returnRows.slice(0, SHIPPING_LIMIT).map((o) => toShipping(o, false));
+
+  // 29 Nov 2026 — the courier steps (send, sync) for courier.ship / courier.manage.
+  const courierAccess = courierShipAccess(permissions);
+  const steadfastEnabled = integration?.isEnabled ?? false;
 
   // R3-3 — invoice printing here: the Packing queue's reach (invoice.print +
   // orders.pack), or someone who already prints every order (Admin/Manager).
@@ -297,8 +388,18 @@ export default async function PackingQueuePage() {
   return (
     <PackingQueueClient
       queue={queue}
-      shipping={shipping}
-      shippingCapped={shippingRows.length > SHIPPING_LIMIT}
+      packed={packed}
+      withCourier={withCourier}
+      returns={returns}
+      capped={{
+        packed: packedRows.length > SHIPPING_LIMIT,
+        courier: courierRows.length > SHIPPING_LIMIT,
+        returns: returnRows.length > SHIPPING_LIMIT,
+      }}
+      initialTab={initialTab}
+      canShip={courierAccess != null}
+      steadfastEnabled={steadfastEnabled}
+      lastSyncAt={integration?.lastSyncAt ? integration.lastSyncAt.toISOString() : null}
       canPrint={permissions.includes("print.print")}
       canPrintInvoices={canPrintInvoiceHere}
       borderless={PRINT_LAYOUTS[printSettings.layout].borderless}

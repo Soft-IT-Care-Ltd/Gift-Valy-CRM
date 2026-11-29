@@ -89,6 +89,15 @@ export const PERMISSION_DEFS: PermissionDef[] = [
   // Courier — return approval was removed in C6: the Packaging team's
   // receive-time inspection (orders.pack) IS the approval (CORRECTIONS §6n).
   { key: "courier.manage", label: "Manage courier & shipments", group: "Courier" },
+  // 29 Nov 2026 — the Packing queue's courier steps: send PACKED orders to
+  // Steadfast, follow them while with the courier (sync now) and see returns.
+  // No cost fields (the send dialog's courier-cost estimate stays with
+  // courier.manage / cost roles) and no Orders-page access.
+  {
+    key: "courier.ship",
+    label: "Courier entry & tracking from the Packing queue",
+    group: "Courier",
+  },
   // Reports
   { key: "reports.own", label: "Own reports", group: "Reports" },
   { key: "reports.team", label: "Team reports", group: "Reports" },
@@ -131,7 +140,7 @@ export const ROLE_MATRIX: Record<RoleName, string[]> = {
     "expenses.create", "purchases.create",
     "catalog.view", "catalog.manage", "website.home",
     "stock.view", "stock.adjust",
-    "courier.manage",
+    "courier.manage", "courier.ship",
     "reports.own", "reports.team", "reports.all",
     "targets.view_own", "targets.view_team", "targets.manage",
     "attendance.own", "attendance.view_all",
@@ -161,6 +170,7 @@ export const ROLE_MATRIX: Record<RoleName, string[]> = {
   ],
   Packing: [
     "orders.pack",
+    "courier.ship",
     "invoice.print",
     "print.print",
     "catalog.view",

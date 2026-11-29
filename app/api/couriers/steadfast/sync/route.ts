@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requirePermission, apiError } from "@/lib/authz";
+import { requireUser, apiError, AuthzError } from "@/lib/authz";
+import { getEffectivePermissions } from "@/lib/rbac";
+import { courierShipAccess } from "@/lib/courier-ship";
 import { logAudit } from "@/lib/audit";
 import { runSteadfastPoll } from "@/lib/steadfast-sync";
 
@@ -8,7 +10,8 @@ import { runSteadfastPoll } from "@/lib/steadfast-sync";
 // demand. Optional shipmentId drives the per-shipment refresh icon (ignores the
 // polling interval). CORRECTIONS Orders §R1 — the order-list tab buttons pass
 // `statuses` (scope to Handed to Courier / In Transit) + `force` (ignore the
-// interval so the click always refreshes the whole tab). Requires courier.manage.
+// interval so the click always refreshes the whole tab). Requires courier.manage,
+// or courier.ship (the Packing queue's "With courier" tab, 29 Nov 2026).
 const bodySchema = z
   .object({
     shipmentId: z.number().int().positive().optional(),
@@ -22,7 +25,10 @@ const bodySchema = z
 
 export async function POST(req: Request) {
   try {
-    const session = await requirePermission("courier.manage");
+    const session = await requireUser();
+    if (!courierShipAccess(await getEffectivePermissions(session.user.id))) {
+      throw new AuthzError(403, "Missing permission: courier.manage");
+    }
     const body = bodySchema.parse(await req.json().catch(() => ({})));
 
     const summary = await runSteadfastPoll(

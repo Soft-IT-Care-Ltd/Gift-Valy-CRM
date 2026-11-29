@@ -320,7 +320,10 @@ export async function sendOrdersToSteadfast(
   orderIds: number[],
   integration: CourierIntegration,
   userId: number,
-  overrides: Record<number, SendOrderOverride> = {}
+  overrides: Record<number, SendOrderOverride> = {},
+  // courier.ship (the Packing queue) sends PACKED orders only — a CONFIRMED
+  // one is skipped instead of auto-packed (lib/courier-ship.ts).
+  opts: { packedOnly?: boolean } = {}
 ): Promise<SendResultRow[]> {
   const creds: SteadfastCreds = credsFromIntegration(integration);
   const results: SendResultRow[] = [];
@@ -360,6 +363,16 @@ export async function sendOrdersToSteadfast(
         error: o.shipment.consignmentId
           ? "Already sent to Steadfast"
           : "Already handed to a courier",
+      });
+      continue;
+    }
+    if (opts.packedOnly && o.status !== "PACKED") {
+      results.push({
+        orderId,
+        orderNo: o.orderNo,
+        ok: false,
+        skipped: true,
+        error: `Order is ${o.status} — mark it PACKED first`,
       });
       continue;
     }
