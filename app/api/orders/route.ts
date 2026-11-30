@@ -2,6 +2,8 @@ import { NextResponse, after } from "next/server";
 import { warmPrintPdf } from "@/lib/print-pdf-build";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { normalizeTrxId } from "@/lib/payment-sms-parse";
+import { autoVerifySafe } from "@/lib/payment-sms";
 import { requirePermissionCtx, apiError, AuthzError } from "@/lib/authz";
 import { canSeeCosts } from "@/lib/catalog";
 import { logAudit } from "@/lib/audit";
@@ -103,6 +105,9 @@ export async function POST(req: Request) {
 
     // Section D validation
     const adv = data.advance;
+    if (adv.transactionId && mfsTxnRequired(adv.method)) {
+      adv.transactionId = normalizeTrxId(adv.transactionId);
+    }
     if (adv.amount > 0 && !adv.method) {
       throw new AuthzError(400, "Payment method is required for the advance");
     }
@@ -121,8 +126,8 @@ export async function POST(req: Request) {
       throw new AuthzError(400, `Transaction ID is required for ${adv.method}`);
     }
     if (adv.amount > 0 && adv.transactionId) {
-      const dup = await prisma.payment.findUnique({
-        where: { transactionId: adv.transactionId },
+      const dup = await prisma.payment.findFirst({
+        where: { transactionId: { equals: adv.transactionId, mode: "insensitive" } },
         select: { order: { select: { orderNo: true } } },
       });
       if (dup) {
@@ -354,6 +359,9 @@ export async function POST(req: Request) {
         if (!collision || attempt === 2) throw err;
       }
     }
+
+    // The advance's bKash/Nagad message may already be waiting.
+    if (adv.amount > 0) await autoVerifySafe(adv.transactionId);
 
     await logAudit({
       userId: session.user.id,

@@ -32,6 +32,7 @@ export default async function VerificationPage() {
     orderBy: [{ isVerified: "asc" }, { paymentDate: "asc" }],
     include: {
       wallet: { select: { name: true } },
+      smsMessage: { select: { id: true } },
       order: {
         select: {
           id: true,
@@ -41,6 +42,19 @@ export default async function VerificationPage() {
       },
     },
   });
+
+  // A waiting bKash/Nagad message with the same ID but another amount is the
+  // thing Accounts most needs to see before signing off by hand.
+  const waitingSms = await prisma.paymentSms.findMany({
+    where: {
+      paymentId: null,
+      transactionId: {
+        in: payments.flatMap((p) => (p.transactionId ? [p.transactionId.toUpperCase()] : [])),
+      },
+    },
+    select: { transactionId: true, amount: true },
+  });
+  const smsAmount = new Map(waitingSms.map((m) => [m.transactionId, Number(m.amount)]));
 
   const rows: VerifyPaymentRow[] = payments.map((p) => ({
     id: p.id,
@@ -58,6 +72,10 @@ export default async function VerificationPage() {
     isVerified: p.isVerified,
     isRejected: p.isRejected,
     rejectionReason: p.rejectionReason,
+    verifiedBySms: p.smsMessage !== null,
+    smsAmount: p.smsMessage
+      ? null
+      : (smsAmount.get(p.transactionId?.toUpperCase() ?? "") ?? null),
   }));
 
   return <VerificationQueueClient rows={rows} />;

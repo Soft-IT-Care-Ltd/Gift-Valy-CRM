@@ -377,7 +377,9 @@ export function OrderDetailClient({
       return;
     }
     const data = await res.json();
-    toast.success(`Payment recorded — due is now ${money(data.due)}`);
+    toast.success(
+      `Payment recorded${data.autoVerified ? " and auto-verified" : ""} — due is now ${money(data.due)}`
+    );
     setPayOpen(false);
     setPayAmount("");
     setPayTxn("");

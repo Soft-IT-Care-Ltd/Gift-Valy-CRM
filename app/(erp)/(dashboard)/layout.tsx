@@ -154,6 +154,9 @@ export default async function DashboardLayout({
   if (permissions.includes("payments.verify")) {
     moneyItems.push({ href: "/money/verification", label: "Payment Verification" });
   }
+  if (permissions.includes("payments.sms_inbox")) {
+    moneyItems.push({ href: "/money/payment-sms", label: "Payment SMS" });
+  }
   if (permissions.includes("expenses.create")) {
     moneyItems.push(
       { href: "/money/expenses", label: "Expenses" },

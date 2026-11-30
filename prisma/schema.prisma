@@ -971,11 +971,34 @@ model Payment {
   order                 Order                  @relation(fields: [orderId], references: [id], onDelete: Cascade)
   wallet                Wallet?                @relation(fields: [walletId], references: [id])
   steadfastPaymentItems SteadfastPaymentItem[]
+  smsMessage            PaymentSms?
 
   @@index([orderId])
   @@index([walletId])
   @@index([paymentDate])
   @@map("payments")
+}
+
+// A bKash / Nagad "money received" message pasted from the phone. payment_id
+// set = it verified (or backs) that payment; null = still waiting. One message
+// per transaction ID, one message per payment (lib/payment-sms.ts).
+model PaymentSms {
+  id            Int           @id @default(autoincrement())
+  provider      PaymentMethod
+  transactionId String        @unique @map("transaction_id")
+  amount        Decimal       @db.Decimal(12, 2)
+  senderNumber  String?       @map("sender_number")
+  receivedAt    DateTime?     @map("received_at")
+  rawText       String        @map("raw_text")
+  paymentId     Int?          @unique @map("payment_id")
+  matchedAt     DateTime?     @map("matched_at")
+  createdBy     Int           @map("created_by")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@map("payment_sms")
 }
 
 // SPEC §4.2 — after the edit window, SE edits go through TL/Manager approval.

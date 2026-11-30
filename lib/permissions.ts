@@ -74,6 +74,9 @@ export const PERMISSION_DEFS: PermissionDef[] = [
   // Money
   { key: "payments.create", label: "Record payments", group: "Money" },
   { key: "payments.verify", label: "Verify payments", group: "Money" },
+  // Paste the company's bKash/Nagad "money received" messages; a matching
+  // payment verifies itself. Admin only until granted to someone.
+  { key: "payments.sms_inbox", label: "Paste payment SMS (auto-verify)", group: "Money" },
   { key: "wallets.manage", label: "Manage wallets (company accounts)", group: "Money" },
   { key: "expenses.create", label: "Record expenses", group: "Money" },
   { key: "purchases.create", label: "Purchase entry", group: "Money" },

@@ -13,6 +13,8 @@ import {
   recomputeDue,
 } from "@/lib/orders";
 import { PAYMENT_METHODS, PAYMENT_TYPES } from "@/lib/order-constants";
+import { normalizeTrxId } from "@/lib/payment-sms-parse";
+import { autoVerifySafe } from "@/lib/payment-sms";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -52,6 +54,9 @@ export async function POST(req: Request, { params }: Params) {
     const { session, permissions } = await requirePermissionCtx("payments.create");
     const id = Number((await params).id);
     const data = bodySchema.parse(await req.json());
+    if (data.transactionId && mfsTxnRequired(data.method)) {
+      data.transactionId = normalizeTrxId(data.transactionId);
+    }
 
     // Scope: SE/TL restricted to their own/team orders; Accounts (payments.verify)
     // may record payments against any order even without an orders view permission.
@@ -94,8 +99,8 @@ export async function POST(req: Request, { params }: Params) {
     if (!wallet) throw new AuthzError(400, "Receiving wallet not found");
     if (!wallet.isActive) throw new AuthzError(400, "Receiving wallet is inactive");
     if (data.transactionId) {
-      const dup = await prisma.payment.findUnique({
-        where: { transactionId: data.transactionId },
+      const dup = await prisma.payment.findFirst({
+        where: { transactionId: { equals: data.transactionId, mode: "insensitive" } },
         select: { order: { select: { orderNo: true } } },
       });
       if (dup) {
@@ -159,6 +164,9 @@ export async function POST(req: Request, { params }: Params) {
           : {}),
       },
     });
+    // The matching bKash/Nagad message may already be waiting.
+    const autoVerified =
+      data.type !== "REFUND" && (await autoVerifySafe(data.transactionId));
     // SPEC §5: the confirmation generates invoice v1 (non-fatal, post-commit).
     if (confirmsDraft) {
       await generateInvoiceSafe(id, session.user.id);
@@ -167,6 +175,7 @@ export async function POST(req: Request, { params }: Params) {
       {
         id: result.paymentId,
         due: result.due,
+        autoVerified,
         ...(confirmsDraft ? { confirmed: true, orderNo: result.orderNo } : {}),
       },
       { status: 201 }

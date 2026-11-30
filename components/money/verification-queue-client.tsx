@@ -54,6 +54,8 @@ export interface VerifyPaymentRow {
   isVerified: boolean;
   isRejected: boolean;
   rejectionReason: string | null;
+  verifiedBySms: boolean; // backed by a pasted bKash/Nagad message
+  smsAmount: number | null; // an unmatched message with this ID says this
 }
 
 type Tab = "pending" | "rejected" | "verified";
@@ -214,6 +216,14 @@ export function VerificationQueueClient({ rows }: { rows: VerifyPaymentRow[] }) 
                     </TableCell>
                     <TableCell className="font-mono text-xs">
                       {p.transactionId ?? "—"}
+                      {p.verifiedBySms && (
+                        <span className="block font-sans text-muted-foreground">SMS matched</span>
+                      )}
+                      {p.smsAmount !== null && (
+                        <span className="block font-sans text-red-600">
+                          SMS says {money(p.smsAmount)}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {p.senderNumber ?? "—"}

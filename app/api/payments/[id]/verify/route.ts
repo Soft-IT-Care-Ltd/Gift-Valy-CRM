@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { requirePermission, apiError, AuthzError } from "@/lib/authz";
 import { logAudit } from "@/lib/audit";
 import { recomputeDue } from "@/lib/orders";
+import { autoVerifySafe } from "@/lib/payment-sms";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -40,6 +41,7 @@ export async function PATCH(req: Request, { params }: Params) {
       select: {
         id: true,
         orderId: true,
+        transactionId: true,
         isVerified: true,
         isRejected: true,
         order: { select: { orderNo: true } },
@@ -80,9 +82,20 @@ export async function PATCH(req: Request, { params }: Params) {
         where: { id },
         data: { ...data, updatedBy: session.user.id },
       });
+      // Rejected or reopened → its bKash/Nagad message is no longer proof of
+      // this payment; it goes back to the message page unmatched.
+      if (action !== "verify") {
+        await tx.paymentSms.updateMany({
+          where: { paymentId: id },
+          data: { paymentId: null, matchedAt: null },
+        });
+      }
       // Rejecting excludes the amount; verifying/reopening re-includes it.
       return recomputeDue(tx, payment.orderId);
     });
+
+    // Signed off by hand — link a waiting message so it doesn't stay "waiting".
+    if (action === "verify") await autoVerifySafe(payment.transactionId);
 
     await logAudit({
       userId: session.user.id,
