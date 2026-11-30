@@ -122,6 +122,8 @@ export default async function DashboardLayout({
   if (permissions.includes("purchases.create")) {
     inventoryItems.push(
       { href: "/purchases", label: "Purchases" },
+      { href: "/stock/purchase-planner", label: "Package Purchase Planner" },
+      { href: "/stock/vendors", label: "Vendors" },
       // CORRECTIONS Stock/Purchase §1 — purchase planning for the delivery window.
       { href: "/stock/requirement-planner", label: "Requirement Planner" }
     );

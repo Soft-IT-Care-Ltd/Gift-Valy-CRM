@@ -12,6 +12,7 @@
     "postinstall": "prisma generate",
     "lint": "eslint",
     "test:bom": "tsx --test tests/bom.test.ts",
+    "test:purchase-planner": "tsx --test tests/purchase-planner.test.ts",
     "test:print": "tsx --test tests/print.test.ts tests/print-photos.test.ts tests/print-pdf.test.ts",
     "test:order-paths": "tsx --test tests/order-creation-paths.test.ts",
     "test:shadow-db": "tsx --test tests/shadow-db.test.ts",

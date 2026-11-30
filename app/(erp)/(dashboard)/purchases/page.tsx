@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 export default async function PurchasesPage() {
   await requirePagePermission("purchases.create");
 
-  const [purchases, products, wallets, dues] = await Promise.all([
+  const [purchases, products, wallets, dues, vendors] = await Promise.all([
     prisma.purchase.findMany({
       orderBy: { createdAt: "desc" },
       take: 50,
@@ -34,6 +34,7 @@ export default async function PurchasesPage() {
       select: { id: true, name: true, type: true },
     }),
     buildPurchaseDues(),
+    prisma.vendor.findMany({ orderBy: { name: "asc" }, select: { name: true } }),
   ]);
 
   // Cash paid per purchase = Σ linked "Product Purchase" expenses (SPEC §6.3).
@@ -91,6 +92,7 @@ export default async function PurchasesPage() {
       products={options}
       wallets={walletOptions}
       dues={dues}
+      vendorNames={vendors.map((v) => v.name)}
     />
   );
 }

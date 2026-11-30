@@ -324,8 +324,11 @@ model Product {
   updatedAt                  DateTime     @updatedAt @map("updated_at")
   createdBy                  Int?         @map("created_by")
   updatedBy                  Int?         @map("updated_by")
+  // Who this product is bought from (Purchase Planner). Null = not assigned.
+  vendorId                   Int?         @map("vendor_id")
 
   category       Category              @relation(fields: [categoryId], references: [id])
+  vendor         Vendor?               @relation(fields: [vendorId], references: [id], onDelete: SetNull)
   packageItems   PackageItem[]
   choiceOptions  PackageItemOption[]
   orderItems     OrderItem[]
@@ -339,7 +342,27 @@ model Product {
   printKits      OrderPrintKit[]
   slugRedirects  WebsiteSlugRedirect[]
 
+  @@index([vendorId])
   @@map("products")
+}
+
+// The vendor (supplier) list. Each product has at most one usual vendor, so a
+// buying list can be split vendor by vendor. purchases.supplier_name stays free
+// text — the planner just pre-fills it with the vendor's name.
+model Vendor {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  phone     String?
+  address   String?
+  notes     String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  createdBy Int?     @map("created_by")
+  updatedBy Int?     @map("updated_by")
+
+  products Product[]
+
+  @@map("vendors")
 }
 
 // CORRECTIONS Products §2 — product-level packing materials: a SELLABLE product

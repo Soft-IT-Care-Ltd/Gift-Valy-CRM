@@ -105,7 +105,9 @@ export function PurchasesClient({
   products,
   wallets,
   dues,
+  vendorNames,
 }: {
+  vendorNames: string[];
   purchases: PurchaseRow[];
   products: ProductOption[];
   wallets: WalletOption[];
@@ -141,6 +143,7 @@ export function PurchasesClient({
       if (!raw) return;
       sessionStorage.removeItem("gv_purchase_prefill");
       const data = JSON.parse(raw) as {
+        supplierName?: string;
         lines?: { productId: number; qty: number; unitCost: number }[];
         notes?: string;
       };
@@ -152,9 +155,10 @@ export function PurchasesClient({
           unitCost: String(l.unitCost),
         }))
       );
+      if (data.supplierName) setSupplierName(data.supplierName);
       if (data.notes) setNotes(data.notes);
       setOpen(true);
-      toast.info("Pre-filled from the Requirement Planner — review and save.");
+      toast.info("Pre-filled from the planner — check quantity and price, then save.");
     } catch {
       /* malformed prefill — ignore */
     }
@@ -355,7 +359,13 @@ export function PurchasesClient({
                   value={supplierName}
                   onChange={(e) => setSupplierName(e.target.value)}
                   placeholder="Supplier name"
+                  list="vendor-names"
                 />
+                <datalist id="vendor-names">
+                  {vendorNames.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
               </div>
               <div className="grid gap-2">
                 <Label>Date</Label>

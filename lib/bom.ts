@@ -686,6 +686,33 @@ export function collectChoiceGroups(
   return groups;
 }
 
+// ---------- split requirement (purchase planner) ----------
+
+/** ONE package split into what never varies and what depends on the picks:
+ *  `fixed` = every leaf outside the choice groups (same walk as
+ *  explodePackage), `groups` = the choice groups still to be decided. Buying
+ *  for 10 packages may mix picks (6 red + 4 pink), which a single selections
+ *  map cannot express. Adding explodeProduct(option) × group qty for each
+ *  group to `fixed` gives exactly explodePackage. */
+export function packageRequirementParts(
+  catalog: BomCatalog,
+  packageId: number
+): { fixed: Explosion; groups: ChoiceGroupInfo[] } {
+  const groups = collectChoiceGroups(catalog, packageId); // cycle + depth checks
+  const fixed: Explosion = new Map();
+  const walk = (id: number, qty: number) => {
+    for (const line of packageOrThrow(catalog, id).items) {
+      if (line.kind === "PRODUCT") {
+        explodeProductInto(catalog, fixed, line.productId!, qty * line.qty, []);
+      } else if (line.kind === "PACKAGE") {
+        walk(line.childPackageId!, qty * line.qty);
+      }
+    }
+  };
+  walk(packageId, 1);
+  return { fixed, groups };
+}
+
 // ---------- choice prices (ROUND3 R3-2) ----------
 //
 // Price of ONE package = its selling price + Σ over every choice group in the
