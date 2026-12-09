@@ -9,6 +9,7 @@ import { generateInvoiceSafe } from "@/lib/invoice";
 import {
   confirmDraftTx,
   orderScopeWhere,
+  overrideOrderStatusTx,
   orderViewScope,
   statusChangePermitted,
 } from "@/lib/orders";
@@ -24,6 +25,8 @@ const bodySchema = z.object({
     .nullable()
     .optional()
     .transform((v) => (v?.trim() ? v.trim() : null)),
+  // 9 Dec 2026 — Admin override: any status → any (orders.status_override).
+  override: z.boolean().optional(),
 });
 
 // Status lifecycle per SPEC §1.3, every change logged to order_status_history
@@ -37,7 +40,7 @@ export async function POST(req: Request, { params }: Params) {
     const session = await requireUser();
     const permissions = await getEffectivePermissions(session.user.id);
     const id = Number((await params).id);
-    const { to, note } = bodySchema.parse(await req.json());
+    const { to, note, override } = bodySchema.parse(await req.json());
 
     const order = await prisma.order.findUnique({
       where: { id },
@@ -66,6 +69,35 @@ export async function POST(req: Request, { params }: Params) {
       if (!inScope) {
         return NextResponse.json({ error: "Order not found" }, { status: 404 });
       }
+    }
+
+    // 9 Dec 2026 — Admin override: skips the lifecycle map, never the reason,
+    // the COMPLETED due rule or the order scope above.
+    if (override) {
+      if (!permissions.includes("orders.status_override")) {
+        throw new AuthzError(403, "Missing permission: orders.status_override");
+      }
+      if (!note) throw new AuthzError(400, "An override needs a reason");
+      if (to === "COMPLETED" && Number(order.dueAmount) !== 0) {
+        throw new AuthzError(
+          400,
+          `Cannot complete: due amount is ৳${Number(order.dueAmount)} (must be 0)`
+        );
+      }
+      await prisma.$transaction((tx) => overrideOrderStatusTx(tx, order, to, session.user.id, note));
+      await logAudit({
+        userId: session.user.id,
+        action: "order.status_override",
+        entity: "orders",
+        entityId: id,
+        before: { status: order.status },
+        after: { status: to, note },
+      });
+      if (to === "CONFIRMED") {
+        const existing = await prisma.invoice.findFirst({ where: { orderId: id }, select: { id: true } });
+        if (!existing) await generateInvoiceSafe(id, session.user.id);
+      }
+      return NextResponse.json({ ok: true });
     }
 
     if (!statusChangePermitted(to, permissions)) {

@@ -25,6 +25,9 @@ const bodySchema = z.object({
     .nullable()
     .optional()
     .transform((v) => (v?.trim() ? v.trim() : null)),
+  // 9 Dec 2026 — transport for this purchase, paid now (its own expense).
+  transportCost: z.number().min(0).default(0),
+  transportWalletId: z.number().int().positive().nullable().optional(),
   items: z
     .array(
       z.object({
@@ -79,6 +82,14 @@ export async function POST(req: Request) {
       if (!wallet) throw new AuthzError(400, "Paying wallet not found");
       if (!wallet.isActive) throw new AuthzError(400, "Paying wallet is inactive");
     }
+    const transportCost = round2(data.transportCost);
+    if (transportCost > 0 && data.transportWalletId) {
+      const tw = await prisma.wallet.findUnique({
+        where: { id: data.transportWalletId },
+        select: { isActive: true },
+      });
+      if (!tw?.isActive) throw new AuthzError(400, "Transport wallet not found or inactive");
+    }
     if (paidAmount < total && !data.dueDate) {
       throw new AuthzError(400, "Set the date the remaining balance is due");
     }
@@ -94,6 +105,8 @@ export async function POST(req: Request) {
         notes: data.notes,
         lines: data.items,
         userId: session.user.id,
+        transportCost,
+        transportWalletId: transportCost > 0 ? data.transportWalletId ?? null : null,
       })
     );
 
@@ -111,6 +124,8 @@ export async function POST(req: Request) {
         walletId: paidAmount > 0 ? data.walletId ?? null : null,
         dueDate: paidAmount < total ? data.dueDate ?? null : null,
         items: data.items,
+        transportCost,
+        transportWalletId: transportCost > 0 ? data.transportWalletId ?? null : null,
       },
     });
     return NextResponse.json(

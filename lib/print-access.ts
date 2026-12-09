@@ -9,21 +9,25 @@ import type { OrderStatusValue } from "./order-constants";
 //
 //   see    print.print (Packing — every order), or print.edit within the
 //          person's order scope (an SE: own orders only)
-//   change print.edit within scope, only until the order is PACKED;
-//          orders.edit (Admin + Manager) may change at any status
+//   change print.edit within scope at any status until the order is closed
+//          (9 Dec 2026 owner: the SE adds photos/cards any time after
+//          confirming — even after packing; a printed kit then shows
+//          "changed after print" for Packing to reprint); orders.edit
+//          (Admin + Manager) may change at any status
 
-/** Statuses before PACKED — the SE may still change photos and cards. */
-export const PRINT_EDITABLE_STATUSES: OrderStatusValue[] = [
-  "DRAFT",
-  "LEAD",
-  "FOLLOW_UP",
-  "CONFIRMED",
-  "ON_HOLD",
+/** Closed orders — the gift is with the recipient or the sale is gone; the SE
+ *  can no longer change photos and cards. Every other status stays open. */
+export const PRINT_CLOSED_STATUSES: OrderStatusValue[] = [
+  "DELIVERED",
+  "COMPLETED",
+  "CANCELLED",
+  "RETURNED",
+  "REFUNDED",
 ];
 
 export function canEditPrintAt(status: OrderStatusValue, permissions: string[]): boolean {
   if (!permissions.includes("print.edit")) return false;
-  return PRINT_EDITABLE_STATUSES.includes(status) || permissions.includes("orders.edit");
+  return !PRINT_CLOSED_STATUSES.includes(status) || permissions.includes("orders.edit");
 }
 
 export interface PrintCtx {
@@ -66,7 +70,7 @@ export async function requireEditableKit(ctx: PrintCtx, kitId: number) {
     throw new AuthzError(
       403,
       ctx.permissions.includes("print.edit")
-        ? "অর্ডার প্যাক হয়ে গেছে — ছবি/কার্ড বদলাতে Manager লাগবে / The order is packed — only Admin/Manager can change photos and cards now"
+        ? "অর্ডারটি বন্ধ হয়ে গেছে — ছবি/কার্ড বদলাতে Manager লাগবে / The order is closed — only Admin/Manager can change photos and cards now"
         : "Missing permission: print.edit"
     );
   }

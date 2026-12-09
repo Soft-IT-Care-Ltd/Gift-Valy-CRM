@@ -39,7 +39,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Download, MessageCircle, Printer } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { ChevronDown, Download, MessageCircle, Printer } from "lucide-react";
 import { PhotoField } from "@/components/catalog/photo-field";
 import { money, signedMoney, formatDate, formatDateTime } from "@/lib/format";
 import { StatusBadge } from "./orders-list-client";
@@ -71,6 +79,8 @@ import { WALLET_TYPE_LABELS, type WalletOption } from "@/lib/wallet";
 import { buildInvoiceMessage } from "@/lib/invoice-message";
 import type { WebsiteOrderPanelData } from "@/lib/website-orders";
 import { WebsiteOrderPanel } from "./website-order-panel";
+import { HandDeliveryDialog, type HandDeliveryTarget } from "./hand-delivery-dialog";
+import { HAND_DELIVERY_COURIER, HAND_DELIVERY_LABEL } from "@/lib/courier-constants";
 import type { CurrencyDisplay } from "@/lib/currency-constants";
 
 export interface OrderDetail {
@@ -301,6 +311,8 @@ export function OrderDetailClient({
   canVerifyPayment,
   canApprove,
   allowedTransitions,
+  overrideTargets = [],
+  canHandDeliver = false,
   wallets,
   waApiEnabled,
   currency,
@@ -320,6 +332,8 @@ export function OrderDetailClient({
   canVerifyPayment: boolean; // Accounts sign-off (SPEC §8)
   canApprove: boolean;
   allowedTransitions: OrderStatusValue[]; // already permission-filtered
+  overrideTargets?: OrderStatusValue[]; // 9 Dec 2026 — Admin override (orders.status_override): any → any
+  canHandDeliver?: boolean; // 9 Dec 2026 — PACKED, no shipment, courier.ship/manage
   wallets: WalletOption[]; // active receiving wallets for the payment dialog
   waApiEnabled: boolean; // WhatsApp Cloud API configured + enabled (SPEC §5 Phase 4)
   currency: CurrencyDisplay | null; // customer-currency rate for this customer's country (§5)
@@ -427,16 +441,22 @@ export function OrderDetailClient({
     }
   }
 
+  // ---- 9 Dec 2026: hand delivery ----
+  const [handTarget, setHandTarget] = useState<HandDeliveryTarget | null>(null);
+
   // ---- status change dialog ----
   const [statusOpen, setStatusOpen] = useState(false);
   const [statusTo, setStatusTo] = useState<OrderStatusValue | null>(null);
   const [statusNote, setStatusNote] = useState("");
+  const [statusOverride, setStatusOverride] = useState(false);
 
-  function openStatus(to: OrderStatusValue) {
+  function openStatus(to: OrderStatusValue, override = false) {
     setStatusTo(to);
     setStatusNote("");
+    setStatusOverride(override);
     setStatusOpen(true);
   }
+  const noteRequired = statusTo === "CANCELLED" || statusOverride;
 
   async function changeStatus() {
     if (!statusTo) return;
@@ -444,7 +464,11 @@ export function OrderDetailClient({
     const res = await fetch(`/api/orders/${order.id}/status`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ to: statusTo, note: statusNote || null }),
+      body: JSON.stringify({
+        to: statusTo,
+        note: statusNote || null,
+        ...(statusOverride ? { override: true } : {}),
+      }),
     });
     setSaving(false);
     if (!res.ok) {
@@ -574,6 +598,26 @@ export function OrderDetailClient({
               → {ORDER_STATUS_LABELS[to]}
             </Button>
           ))}
+          {overrideTargets.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline">
+                  Change status (Admin) <ChevronDown className="ml-1 size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                  Any status → any status · reason required
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {overrideTargets.map((to) => (
+                  <DropdownMenuItem key={to} onSelect={() => openStatus(to, true)}>
+                    {ORDER_STATUS_LABELS[to]}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
       </div>
 
@@ -707,7 +751,7 @@ export function OrderDetailClient({
             <CardDescription>
               {order.shipment
                 ? "The full courier picture — status, rider, tracking and cost — mirrors the shipment (managed under the Courier module)."
-                : "Packed and ready — hand over to a courier from the Courier module."}
+                : "Packed and ready — hand over to a courier from the Courier module, or mark it hand delivered."}
             </CardDescription>
           </CardHeader>
           <CardContent className="text-sm">
@@ -716,7 +760,9 @@ export function OrderDetailClient({
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <div className="text-muted-foreground">Courier</div>
-                  <div className="font-medium">{order.shipment.courier}</div>
+                  <div className="font-medium">
+                    {order.shipment.courier === HAND_DELIVERY_COURIER ? HAND_DELIVERY_LABEL : order.shipment.courier}
+                  </div>
                 </div>
                 {/* §R7 — Consignment ID + clickable tracking link */}
                 <div>
@@ -939,10 +985,27 @@ export function OrderDetailClient({
                 )}
               </div>
             ) : (
-              <p className="text-muted-foreground">
-                No shipment yet. It appears in the Courier module&apos;s pending-handover
-                queue.
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-muted-foreground">
+                  No shipment yet. It appears in the Courier module&apos;s pending-handover
+                  queue.
+                </p>
+                {canHandDeliver && (
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      setHandTarget({
+                        id: order.id,
+                        orderNo: order.orderNo,
+                        recipientName: order.recipientName,
+                        codAmount: null,
+                      })
+                    }
+                  >
+                    {HAND_DELIVERY_LABEL}
+                  </Button>
+                )}
+              </div>
             )}
           </CardContent>
         </Card>
@@ -1503,22 +1566,31 @@ export function OrderDetailClient({
         </DialogContent>
       </Dialog>
 
+      <HandDeliveryDialog target={handTarget} onClose={() => setHandTarget(null)} onDone={() => router.refresh()} />
+
       {/* Status change dialog */}
       <Dialog open={statusOpen} onOpenChange={setStatusOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              Move to {statusTo ? ORDER_STATUS_LABELS[statusTo] : ""}
+              {statusOverride ? "Admin override: " : ""}Move to{" "}
+              {statusTo ? ORDER_STATUS_LABELS[statusTo] : ""}
             </DialogTitle>
             <DialogDescription>
-              {statusTo === "CANCELLED"
-                ? "A cancel reason is required and will be stored on the order."
-                : "The change is timestamped and logged in the status history."}
+              {statusOverride
+                ? `${ORDER_STATUS_LABELS[order.status]} → ${statusTo ? ORDER_STATUS_LABELS[statusTo] : ""}, skipping the normal steps. Stock and the courier record follow the new status; the reason is saved in the status history as your override.`
+                : statusTo === "CANCELLED"
+                  ? "A cancel reason is required and will be stored on the order."
+                  : "The change is timestamped and logged in the status history."}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
             <Label>
-              {statusTo === "CANCELLED" ? "Cancel reason" : "Note (optional)"}
+              {statusOverride
+                ? "Reason (required)"
+                : statusTo === "CANCELLED"
+                  ? "Cancel reason"
+                  : "Note (optional)"}
             </Label>
             <Textarea
               value={statusNote}
@@ -1533,7 +1605,7 @@ export function OrderDetailClient({
               variant={statusTo === "CANCELLED" ? "destructive" : "default"}
               onClick={changeStatus}
               disabled={
-                saving || (statusTo === "CANCELLED" && !statusNote.trim())
+                saving || (noteRequired && !statusNote.trim())
               }
             >
               {saving ? "Saving…" : "Confirm"}

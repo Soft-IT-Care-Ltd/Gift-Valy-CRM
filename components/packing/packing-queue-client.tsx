@@ -38,11 +38,19 @@ import { cn } from "@/lib/utils";
 import { ExternalLink, PackageCheck, RefreshCw, Truck } from "lucide-react";
 import { PackingSendDialog, type SendTarget } from "@/components/packing/packing-send-dialog";
 import {
+  HandDeliveryDialog,
+  type HandDeliveryTarget,
+} from "@/components/orders/hand-delivery-dialog";
+import { HAND_DELIVERY_LABEL } from "@/lib/courier-constants";
+import {
   ReturnReceiveDialog,
   type ReceiveTarget,
 } from "@/components/orders/return-receive-dialog";
 
 export interface PickLine {
+  productId: number;
+  /** 9 Dec 2026 — pieces missing after the orders ahead took their share (0 = fits). */
+  short: number;
   sku: string;
   name: string;
   unit: string;
@@ -66,6 +74,8 @@ export interface BreakdownLine {
 export interface PackingOrder {
   id: number;
   orderNo: string;
+  /** The Sales Executive who took the order. */
+  salesExecutiveName: string;
   createdAt: string;
   recipientName: string;
   recipientPhoneBd: string;
@@ -87,6 +97,8 @@ export interface PackingOrder {
   perOrderItems: PickLine[];
   /** PHOTO_PRINT PP-7 — null when the order has no photo kit. */
   print: PackingPrint | null;
+  /** 9 Dec 2026 — every stock-tracked piece is on hand (Ready to pack). */
+  stockReady: boolean;
 }
 
 /** PP-7 — the order's print state (shared with the order page). */
@@ -99,6 +111,8 @@ export type PackingPrint = OrderPrintStatus;
 export interface ShippingOrder {
   id: number;
   orderNo: string;
+  /** The Sales Executive who took the order. */
+  salesExecutiveName: string;
   status: OrderStatusValue;
   recipientName: string;
   recipientPhoneBd: string;
@@ -109,6 +123,8 @@ export interface ShippingOrder {
   items: string[];
   /** Packed rows only (the send dialog shows it); null elsewhere. */
   codAmount: number | null;
+  /** Packed rows only — the photo/card print state (null = no kit). */
+  print: PackingPrint | null;
   shipment: ShippingShipment | null;
 }
 
@@ -126,10 +142,11 @@ export interface ShippingShipment {
   updatedAt: string;
 }
 
-export type PackingTab = "pack" | "packed" | "courier" | "returns";
+export type PackingTab = "ready" | "waiting" | "packed" | "courier" | "returns";
 
 const TAB_LABELS: Record<PackingTab, string> = {
-  pack: "To pack",
+  ready: "Ready to pack",
+  waiting: "Waiting for stock",
   packed: "Packed",
   courier: "With courier",
   returns: "Returns",
@@ -219,17 +236,22 @@ export function PackingQueueClient({
   const [openingId, setOpeningId] = useState<number | null>(null);
   const [bulkPrinting, setBulkPrinting] = useState(false);
   const [sendTargets, setSendTargets] = useState<SendTarget[] | null>(null);
+  const [handTarget, setHandTarget] = useState<HandDeliveryTarget | null>(null);
   const [receiveTargets, setReceiveTargets] = useState<ReceiveTarget[] | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncedAt, setSyncedAt] = useState<string | null>(lastSyncAt);
 
-  const rowsFor: Record<Exclude<PackingTab, "pack">, ShippingOrder[]> = {
+  const readyQueue = queue.filter((o) => o.stockReady);
+  const waitingQueue = queue.filter((o) => !o.stockReady);
+  const isQueueTab = tab === "ready" || tab === "waiting";
+  const cards = tab === "ready" ? readyQueue : tab === "waiting" ? waitingQueue : [];
+  const rowsFor: Record<Exclude<PackingTab, "ready" | "waiting">, ShippingOrder[]> = {
     packed,
     courier: withCourier,
     returns,
   };
-  const tabRows = tab === "pack" ? null : rowsFor[tab];
-  const tabIds = tab === "pack" ? queue.map((o) => o.id) : tabRows!.map((o) => o.id);
+  const tabRows = isQueueTab ? null : rowsFor[tab as keyof typeof rowsFor];
+  const tabIds = isQueueTab ? cards.map((o) => o.id) : tabRows!.map((o) => o.id);
   const selectedIds = tabIds.filter((id) => selected.has(id));
   const allSelected = tabIds.length > 0 && selectedIds.length === tabIds.length;
 
@@ -240,7 +262,8 @@ export function PackingQueueClient({
     printHere || (tab === "packed" && canSend) || tab === "returns";
 
   const counts: Record<PackingTab, string> = {
-    pack: String(queue.length),
+    ready: String(readyQueue.length),
+    waiting: String(waitingQueue.length),
     packed: `${packed.length}${capped.packed ? "+" : ""}`,
     courier: `${withCourier.length}${capped.courier ? "+" : ""}`,
     returns: `${returns.length}${capped.returns ? "+" : ""}`,
@@ -250,7 +273,7 @@ export function PackingQueueClient({
     setTab(next);
     setSelected(new Set());
     // Keep the tab in the address so a refresh (or a link) lands on it.
-    const url = next === "pack" ? "/packing" : `/packing?tab=${next}`;
+    const url = next === "ready" ? "/packing" : `/packing?tab=${next}`;
     window.history.replaceState(null, "", url);
   }
   function toggle(id: number, on: boolean) {
@@ -354,10 +377,14 @@ export function PackingQueueClient({
   }
 
   const subtitle: Record<PackingTab, string> = {
-    pack:
-      queue.length === 0
-        ? "No confirmed orders waiting to be packed."
-        : `${queue.length} confirmed order${queue.length === 1 ? "" : "s"} waiting — ASAP first, then fixed dates, then flexible.`,
+    ready:
+      readyQueue.length === 0
+        ? "Nothing ready to pack — an order shows here as soon as every piece of it is in stock."
+        : `${readyQueue.length} order${readyQueue.length === 1 ? "" : "s"} with every piece in stock — ASAP first, then fixed dates, then flexible.`,
+    waiting:
+      waitingQueue.length === 0
+        ? "No order is waiting for stock."
+        : `${waitingQueue.length} confirmed order${waitingQueue.length === 1 ? "" : "s"} missing stock — each moves to Ready to pack by itself once the stock comes in (purchase or adjust).`,
     packed:
       packed.length === 0
         ? "No packed orders waiting for the courier."
@@ -500,6 +527,9 @@ export function PackingQueueClient({
                       )}
                       <TableCell className="font-medium whitespace-nowrap">
                         {o.orderNo}
+                        <span className="block text-xs font-normal text-muted-foreground">
+                          SE: {o.salesExecutiveName}
+                        </span>
                       </TableCell>
                       {tab === "courier" && (
                         <TableCell>
@@ -528,6 +558,16 @@ export function PackingQueueClient({
                       </TableCell>
                       <TableCell className="max-w-[320px] text-sm">
                         {o.items.join(", ")}
+                        {o.print && o.print.state !== "PRINTED" && (
+                          <div className="mt-2">
+                            <PrintBar orderId={o.id} orderNo={o.orderNo} print={o.print} canPrint={canPrint} borderless={borderless} />
+                          </div>
+                        )}
+                        {o.print?.state === "PRINTED" && (
+                          <Badge variant="outline" className="mt-1 border-emerald-500 text-emerald-700 dark:text-emerald-300">
+                            📷 Printed
+                          </Badge>
+                        )}
                       </TableCell>
                       {tab === "packed" ? (
                         <>
@@ -548,6 +588,22 @@ export function PackingQueueClient({
                           {tab === "packed" && canSend && (
                             <Button size="sm" onClick={() => setSendTargets([toSendTarget(o)])}>
                               Send to Steadfast
+                            </Button>
+                          )}
+                          {tab === "packed" && canShip && !o.shipment && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                setHandTarget({
+                                  id: o.id,
+                                  orderNo: o.orderNo,
+                                  recipientName: o.recipientName,
+                                  codAmount: o.codAmount,
+                                })
+                              }
+                            >
+                              {HAND_DELIVERY_LABEL}
                             </Button>
                           )}
                           {tab === "returns" && o.shipment && (
@@ -572,7 +628,7 @@ export function PackingQueueClient({
                 </TableBody>
               </Table>
             )}
-            {tab !== "pack" && capped[tab] && (
+            {!isQueueTab && capped[tab as keyof typeof capped] && (
               <p className="mt-2 text-xs text-muted-foreground">
                 Showing the first {tabRows.length}.
               </p>
@@ -589,6 +645,11 @@ export function PackingQueueClient({
           router.refresh();
         }}
       />
+      <HandDeliveryDialog
+        target={handTarget}
+        onClose={() => setHandTarget(null)}
+        onDone={() => router.refresh()}
+      />
       <ReturnReceiveDialog
         targets={receiveTargets}
         onClose={() => setReceiveTargets(null)}
@@ -597,8 +658,23 @@ export function PackingQueueClient({
           router.refresh();
         }}
       />
-      {tab === "pack" && queue.map((o) => {
-        const shortage = o.pickList.some((l) => (l.onHand ?? 0) < l.qty);
+      {isQueueTab && cards.length === 0 && (
+        <Card>
+          <CardContent className="py-12 text-center text-sm text-muted-foreground">
+            {tab === "ready" ? (
+              <>
+                <PackageCheck className="mx-auto mb-2 size-8 opacity-60" />
+                <div className="font-medium text-foreground">Nothing ready to pack</div>
+                An order shows here as soon as every piece of it is in stock.
+              </>
+            ) : (
+              "No order is waiting for stock."
+            )}
+          </CardContent>
+        </Card>
+      )}
+      {isQueueTab && cards.map((o) => {
+        const shortage = !o.stockReady;
         return (
           <Card key={o.id}>
             <CardHeader className="flex flex-row items-start justify-between gap-4">
@@ -612,7 +688,10 @@ export function PackingQueueClient({
                     />
                   )}
                   {o.orderNo}
-                  {shortage && <Badge variant="destructive">Stock short</Badge>}
+                  <Badge variant="secondary" className="font-normal">
+                    SE: {o.salesExecutiveName}
+                  </Badge>
+                  {shortage && <Badge variant="destructive">Waiting for stock</Badge>}
                   {/* Delivery timing (CORRECTIONS Orders §1): fixed dates are
                       highlighted — pack these in the right priority order. */}
                   {o.deliveryDateMode === "FIXED" && o.requestedDeliveryDate && (
@@ -651,7 +730,7 @@ export function PackingQueueClient({
                 <Button
                   onClick={() => markPacked(o)}
                   disabled={packingId === o.id || shortage}
-                  title={shortage ? "Not enough stock on hand — purchase or adjust first" : undefined}
+                  title={shortage ? "Not enough stock for this order yet — purchase or adjust first" : undefined}
                 >
                   {packingId === o.id ? "Packing…" : "Mark as PACKED"}
                 </Button>
@@ -760,9 +839,12 @@ export function PackingQueueClient({
                         </TableCell>
                         <TableCell className="text-right">{l.onHand}</TableCell>
                         <TableCell>
-                          {(l.onHand ?? 0) < l.qty && (
-                            <Badge variant="destructive">
-                              short {l.qty - (l.onHand ?? 0)}
+                          {l.short > 0 && (
+                            <Badge
+                              variant="destructive"
+                              title="Orders ahead in the queue (ASAP, earlier dates) get the stock first"
+                            >
+                              short {l.short}
                             </Badge>
                           )}
                         </TableCell>

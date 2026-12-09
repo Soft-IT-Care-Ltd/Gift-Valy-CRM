@@ -39,6 +39,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { money, formatDate } from "@/lib/format";
+import { DateFilter } from "@/components/ui/date-filter";
+import { detectPreset } from "@/lib/date-filter";
 import type { WalletOption } from "@/lib/wallet";
 import type { PurchaseDues, PurchaseDueRow } from "@/lib/purchases";
 import {
@@ -65,6 +67,8 @@ export interface PurchaseRow {
   paidAmount: number;
   dueAmount: number;
   paymentStatus: string;
+  /** 9 Dec 2026 — transport paid with the purchase (its own expense). */
+  transportCost: number;
   notes: string | null;
   items: {
     sku: string;
@@ -102,6 +106,9 @@ function PaymentBadge({ status }: { status: string }) {
 
 export function PurchasesClient({
   purchases,
+  capped = false,
+  from = "",
+  to = "",
   products,
   wallets,
   dues,
@@ -109,6 +116,9 @@ export function PurchasesClient({
 }: {
   vendorNames: string[];
   purchases: PurchaseRow[];
+  capped?: boolean;
+  from?: string; // applied date filter (YYYY-MM-DD, "" = default this month)
+  to?: string;
   products: ProductOption[];
   wallets: WalletOption[];
   dues: PurchaseDues;
@@ -123,6 +133,8 @@ export function PurchasesClient({
   const [partialAmount, setPartialAmount] = useState("");
   const [dueDate, setDueDate] = useState("");
   const [notes, setNotes] = useState("");
+  const [transportCost, setTransportCost] = useState("");
+  const [transportWalletId, setTransportWalletId] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([
     { productId: "", qty: "", unitCost: "" },
   ]);
@@ -189,8 +201,26 @@ export function PurchasesClient({
     setPartialAmount("");
     setDueDate("");
     setNotes("");
+    setTransportCost("");
+    setTransportWalletId("");
     setLines([{ productId: "", qty: "", unitCost: "" }]);
   }
+
+  // 9 Dec 2026 — list totals (what is shown) + the date filter.
+  const sum = (f: (p: PurchaseRow) => number) => round2(purchases.reduce((a, p) => a + f(p), 0));
+  const listTotals = {
+    goods: sum((p) => p.totalAmount),
+    paid: sum((p) => p.paidAmount),
+    due: sum((p) => p.dueAmount),
+    transport: sum((p) => p.transportCost),
+  };
+  function applyRange(f: string, t: string) {
+    const params = new URLSearchParams();
+    if (f) params.set("from", f);
+    if (t) params.set("to", t);
+    router.push(`/purchases${params.toString() ? `?${params}` : ""}`);
+  }
+  const transport = Math.max(Number(transportCost) || 0, 0);
 
   function setLine(i: number, patch: Partial<DraftLine>) {
     setLines((prev) => prev.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -246,6 +276,9 @@ export function PurchasesClient({
         walletId: needsWallet ? Number(walletId) : null,
         dueDate: needsDueDate ? dueDate : null,
         notes: notes.trim() || null,
+        transportCost: round2(transport),
+        transportWalletId:
+          transport > 0 ? Number(transportWalletId || walletId) || null : null,
         items,
       }),
     });
@@ -282,7 +315,21 @@ export function PurchasesClient({
             New purchase
           </Button>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <DateFilter
+              value={detectPreset(from, to, "month")}
+              from={from}
+              to={to}
+              onApply={(_p, f, t) => applyRange(f, t)}
+            />
+            {capped && (
+              <span className="text-xs text-muted-foreground">
+                Showing the latest {purchases.length} — narrow the dates to see all.
+              </span>
+            )}
+          </div>
+          <div className="overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
@@ -292,6 +339,7 @@ export function PurchasesClient({
                 <TableHead className="text-right">Total</TableHead>
                 <TableHead className="text-right">Paid</TableHead>
                 <TableHead className="text-right">Due</TableHead>
+                <TableHead className="text-right">Transport</TableHead>
                 <TableHead>Payment</TableHead>
               </TableRow>
             </TableHeader>
@@ -301,11 +349,17 @@ export function PurchasesClient({
                   <TableCell className="whitespace-nowrap">
                     {formatDate(p.purchaseDate)}
                   </TableCell>
-                  <TableCell className="font-medium">{p.supplierName}</TableCell>
-                  <TableCell className="max-w-md text-sm text-muted-foreground">
-                    {p.items
-                      .map((it) => `${it.qty} × ${it.name} @ ${money(it.unitCost)}`)
-                      .join(", ")}
+                  <TableCell className="font-medium whitespace-normal">{p.supplierName}</TableCell>
+                  {/* Long purchases list one item per line (wraps) instead of
+                      one long line that ran over the totals. */}
+                  <TableCell className="min-w-[260px] max-w-md whitespace-normal text-sm text-muted-foreground">
+                    <ul className="space-y-0.5">
+                      {p.items.map((it, j) => (
+                        <li key={j} className="break-words">
+                          {it.qty} × {it.name} @ {money(it.unitCost)}
+                        </li>
+                      ))}
+                    </ul>
                   </TableCell>
                   <TableCell className="text-right font-medium">
                     {money(p.totalAmount)}
@@ -322,6 +376,9 @@ export function PurchasesClient({
                       <span className="text-muted-foreground">—</span>
                     )}
                   </TableCell>
+                  <TableCell className="text-right text-muted-foreground">
+                    {p.transportCost > 0 ? money(p.transportCost) : "—"}
+                  </TableCell>
                   <TableCell>
                     <PaymentBadge status={p.paymentStatus} />
                   </TableCell>
@@ -329,13 +386,39 @@ export function PurchasesClient({
               ))}
               {purchases.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center text-muted-foreground">
-                    No purchases recorded yet.
+                  <TableCell colSpan={8} className="text-center text-muted-foreground">
+                    No purchases in this date range.
                   </TableCell>
+                </TableRow>
+              )}
+              {purchases.length > 0 && (
+                <TableRow className="border-t-2 bg-muted/50 font-semibold hover:bg-muted/50">
+                  <TableCell colSpan={3}>
+                    Total · {purchases.length} purchase{purchases.length === 1 ? "" : "s"}
+                  </TableCell>
+                  <TableCell className="text-right">{money(listTotals.goods)}</TableCell>
+                  <TableCell className="text-right">{money(listTotals.paid)}</TableCell>
+                  <TableCell className="text-right text-destructive">
+                    {listTotals.due > 0 ? money(listTotals.due) : "—"}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {listTotals.transport > 0 ? money(listTotals.transport) : "—"}
+                  </TableCell>
+                  <TableCell />
                 </TableRow>
               )}
             </TableBody>
           </Table>
+          </div>
+          {purchases.length > 0 && (
+            <p className="text-right text-sm text-muted-foreground">
+              Goods {money(listTotals.goods)}
+              {listTotals.transport > 0 ? ` + transport ${money(listTotals.transport)}` : ""} ={" "}
+              <span className="font-semibold text-foreground">
+                {money(round2(listTotals.goods + listTotals.transport))}
+              </span>
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -529,6 +612,45 @@ export function PurchasesClient({
               </div>
             </div>
 
+            {/* 9 Dec 2026 — transport for this purchase: its own expense. */}
+            <div className="grid gap-3 rounded-md border p-3 sm:grid-cols-2">
+              <div className="grid gap-2">
+                <Label>Transportation cost (optional)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={transportCost}
+                  onChange={(e) => setTransportCost(e.target.value)}
+                />
+              </div>
+              {transport > 0 && (
+                <div className="grid gap-2">
+                  <Label>Transport paid from</Label>
+                  <Select
+                    value={transportWalletId || walletId}
+                    onValueChange={setTransportWalletId}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select wallet (optional)" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {wallets.map((w) => (
+                        <SelectItem key={w.id} value={String(w.id)}>
+                          {w.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              <p className="col-span-full text-xs text-muted-foreground">
+                গাড়ি/রিকশা/কুরিয়ার ভাড়া — &quot;Transportation Cost&quot; খরচ হিসেবে Expense-এ আলাদা যোগ হবে।
+              </p>
+            </div>
+
             <div className="grid gap-2">
               <Label>Notes (optional)</Label>
               <Textarea
@@ -538,9 +660,17 @@ export function PurchasesClient({
               />
             </div>
 
-            <div className="flex items-center justify-between border-t pt-3 text-lg font-semibold">
-              <span>Total</span>
-              <span>{money(total)}</span>
+            <div className="space-y-1 border-t pt-3">
+              {transport > 0 && (
+                <div className="flex items-center justify-between text-sm text-muted-foreground">
+                  <span>Goods {money(total)} + transport {money(round2(transport))}</span>
+                  <span>{money(round2(total + transport))}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between text-lg font-semibold">
+                <span>Total</span>
+                <span>{money(total)}</span>
+              </div>
             </div>
           </div>
 

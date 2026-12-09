@@ -41,10 +41,14 @@ export const AUTO_EXPENSE_SOURCES: Record<
   { label: string; href?: string }
 > = {
   purchases: { label: "Purchase", href: "/purchases" },
+  // 9 Dec 2026 — transport paid with a purchase.
+  purchase_transport: { label: "Purchase transport", href: "/purchases" },
   shipments: { label: "Courier", href: "/courier/shipments" },
   // CORRECTIONS Orders §R8 — the two real charge lines a paid Steadfast payout
   // auto-posts ("Courier Delivery Charge" + "COD Charge").
   steadfast_payments: { label: "Steadfast payout", href: "/courier" },
+  // 9 Dec 2026 — a monthly fixed cost posted with "Add month".
+  fixed_costs: { label: "Fixed cost", href: "/money/fixed-costs" },
 };
 
 export function autoExpenseSource(refTable: string | null): {

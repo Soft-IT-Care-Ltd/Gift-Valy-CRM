@@ -356,6 +356,45 @@ export async function syncStockForStatus(
   }
 }
 
+// 9 Dec 2026 — Admin status override (any → any). The ledger is net-based, so
+// each target only has to say what the order should HOLD after the move:
+//   CONFIRMED                → reserved (what is already out stays out)
+//   ON_HOLD                  → nothing reserved (a packed box stays packed)
+//   PACKED … COMPLETED       → deducted; deducted again only when coming from a
+//                              not-out status, so a delivered order's cost
+//                              snapshot is never re-frozen by a side move
+//   CANCELLED / RETURNED     → everything given back (RETURNED with a courier
+//                              shipment waits for the receive inspection, like
+//                              the courier flow — opts.holdReturnRestore)
+//   REFUNDED                 → reservation released; goods out stay out
+const STOCK_OUT_STATUSES = ["PACKED", "HANDED_TO_COURIER", "IN_TRANSIT", "DELIVERED", "COMPLETED"];
+
+export async function syncStockForOverride(
+  tx: Tx,
+  orderId: number,
+  from: string,
+  to: string,
+  userId: number,
+  note: string | null,
+  opts: { holdReturnRestore?: boolean } = {}
+) {
+  const reason = note ? `Status override: ${note}` : "Status override";
+  if (to === "CONFIRMED") {
+    await syncReservations(tx, orderId, userId);
+  } else if (to === "ON_HOLD" || to === "REFUNDED") {
+    await releaseOrderStock(tx, orderId, userId, { restoreDeducted: false, reason });
+  } else if (STOCK_OUT_STATUSES.includes(to)) {
+    if (!STOCK_OUT_STATUSES.includes(from)) await deductStockAtPack(tx, orderId, userId);
+  } else if (to === "CANCELLED") {
+    await releaseOrderStock(tx, orderId, userId, { restoreDeducted: true, reason });
+  } else if (to === "RETURNED") {
+    await releaseOrderStock(tx, orderId, userId, {
+      restoreDeducted: !opts.holdReturnRestore,
+      reason,
+    });
+  }
+}
+
 // ---------- purchases (SPEC §6.3) ----------
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -382,6 +421,9 @@ export interface PurchaseLineInput {
 
 // Auto-created expense category for purchase entries (SPEC §6.3/§9.1).
 export const PURCHASE_EXPENSE_CATEGORY = "Product Purchase";
+// 9 Dec 2026 — transport paid with a purchase (own expense, ref "purchase_transport").
+export const TRANSPORT_EXPENSE_CATEGORY = "Transportation Cost";
+export const PURCHASE_TRANSPORT_REF = "purchase_transport";
 
 // Get-or-create the "Product Purchase" expense category. Shared by the purchase
 // entry and the later due-payment path (lib/purchases.ts) so both file into the
@@ -423,8 +465,13 @@ export async function applyPurchase(
     notes: string | null;
     lines: PurchaseLineInput[];
     userId: number;
+    // 9 Dec 2026 — cost of bringing the goods, paid on the spot; its own
+    // expense (not part of the goods' total, paid/due or avg cost).
+    transportCost?: number;
+    transportWalletId?: number | null;
   }
 ) {
+  const transportCost = round2(Math.max(opts.transportCost ?? 0, 0));
   const totalAmount = round2(
     opts.lines.reduce((s, l) => s + l.qty * l.unitCost, 0)
   );
@@ -439,6 +486,7 @@ export async function applyPurchase(
       paymentStatus: status,
       // Only a not-fully-paid purchase carries a due date.
       dueDate: status === "PAID" ? null : opts.dueDate ?? null,
+      transportCost,
       notes: opts.notes,
       createdBy: opts.userId,
       updatedBy: opts.userId,
@@ -499,6 +547,29 @@ export async function applyPurchase(
         walletId: opts.walletId ?? null,
         notes: `Purchase from ${opts.supplierName}`,
         refTable: "purchases",
+        refId: purchase.id,
+        createdBy: opts.userId,
+        updatedBy: opts.userId,
+      },
+    });
+  }
+
+  // Transport — its own category and ref_table, so it never counts as money
+  // paid toward the goods (lib/purchases.ts sums ref_table "purchases").
+  if (transportCost > 0) {
+    const transportCategory = await tx.expenseCategory.upsert({
+      where: { name: TRANSPORT_EXPENSE_CATEGORY },
+      update: {},
+      create: { name: TRANSPORT_EXPENSE_CATEGORY, costType: "VARIABLE" },
+    });
+    await tx.expense.create({
+      data: {
+        expenseDate: dhakaDateBound(opts.purchaseDate),
+        categoryId: transportCategory.id,
+        amount: transportCost,
+        walletId: opts.transportWalletId ?? null,
+        notes: `Transport — purchase from ${opts.supplierName}`,
+        refTable: PURCHASE_TRANSPORT_REF,
         refId: purchase.id,
         createdBy: opts.userId,
         updatedBy: opts.userId,

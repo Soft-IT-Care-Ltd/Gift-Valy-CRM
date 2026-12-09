@@ -72,6 +72,12 @@ export function ExpenseReportClient({
     });
   }, [report.expenses, fCategory, fSource]);
 
+  // 9 Dec 2026 — total of what the filters show (footer row + header).
+  const filteredTotal = useMemo(
+    () => Math.round(filtered.reduce((s, e) => s + e.amount, 0) * 100) / 100,
+    [filtered]
+  );
+
   function exportDetail() {
     const headers = [
       "Date",
@@ -430,7 +436,9 @@ export function ExpenseReportClient({
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
           <div>
-            <CardTitle>Expenses ({filtered.length})</CardTitle>
+            <CardTitle>
+              Expenses ({filtered.length}) · {money(filteredTotal)}
+            </CardTitle>
             <CardDescription>
               Every expense in the range. Filter by category or source.
             </CardDescription>
@@ -539,6 +547,14 @@ export function ExpenseReportClient({
                     <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
                       No expenses match these filters.
                     </TableCell>
+                  </TableRow>
+                )}
+                {filtered.length > 0 && (
+                  <TableRow className="border-t-2 bg-muted/50 font-semibold hover:bg-muted/50">
+                    <TableCell colSpan={5}>
+                      Total · {filtered.length} expense{filtered.length === 1 ? "" : "s"}
+                    </TableCell>
+                    <TableCell className="text-right">{money(filteredTotal)}</TableCell>
                   </TableRow>
                 )}
               </TableBody>

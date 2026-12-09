@@ -57,6 +57,14 @@ export const PERMISSION_DEFS: PermissionDef[] = [
     label: "Manual courier status overrides",
     group: "Orders",
   },
+  // 9 Dec 2026 — Admin moves an order from ANY status to ANY status (a reason is
+  // required; stock and the shipment follow). Admin only (lib/rbac.ts gives
+  // Admin every permission row); grant to others per user.
+  {
+    key: "orders.status_override",
+    label: "Change order status freely (any → any)",
+    group: "Orders",
+  },
   { key: "orders.pack", label: "Packing queue & mark packed", group: "Orders" },
   { key: "invoice.generate", label: "Generate invoices", group: "Orders" },
   // ROUND3 R3-3 — open/print existing invoices (single + bulk half-A4). Within
@@ -65,7 +73,7 @@ export const PERMISSION_DEFS: PermissionDef[] = [
   // a new invoice version stays with invoice.generate.
   { key: "invoice.print", label: "Print invoices", group: "Orders" },
   // PHOTO_PRINT.md PP-5 — the Customize Chocolate Box photos + wishing cards.
-  // print.edit works only until the order is PACKED (Admin/Manager any time);
+  // print.edit works until the order is closed — delivered/cancelled/returned (Admin/Manager any time);
   // print.settings covers card designs + messages — print sizes and layouts
   // stay on settings.manage (Admin).
   { key: "print.edit", label: "Upload gift photos & choose cards", group: "Gift print" },

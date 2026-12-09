@@ -234,6 +234,12 @@ export function ExpenseEntryClient({
         </div>
         <div className="flex gap-2">
           <Button variant="outline" asChild>
+            <Link href="/money/fixed-costs">Monthly fixed costs</Link>
+          </Button>
+          <Button variant="outline" asChild>
+            <Link href="/money/cash-flow">Income vs expense</Link>
+          </Button>
+          <Button variant="outline" asChild>
             <Link href="/money/expense-categories">Categories</Link>
           </Button>
           <Button variant="outline" asChild>

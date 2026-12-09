@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { requirePagePermission } from "@/lib/page-auth";
 import { buildPurchaseDues } from "@/lib/purchases";
+import { dhakaYmd } from "@/lib/pnl";
 import type { WalletOption } from "@/lib/wallet";
 import {
   PurchasesClient,
@@ -10,15 +11,31 @@ import {
 
 export const dynamic = "force-dynamic";
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const LIST_LIMIT = 500;
+
 // Purchase entry (SPEC §6.3, Accounts/Admin/Manager). purchases.create is a
 // cost-privileged permission by role design, so unit costs render freely here.
-export default async function PurchasesPage() {
+export default async function PurchasesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ from?: string; to?: string }>;
+}) {
   await requirePagePermission("purchases.create");
+  // 9 Dec 2026 — date filter (default this month) so the list's total means
+  // something. purchaseDate is @db.Date: bound on UTC-midnight calendar days.
+  const sp = await searchParams;
+  const today = dhakaYmd(new Date());
+  const from = sp.from && DATE_RE.test(sp.from) ? sp.from : `${today.slice(0, 7)}-01`;
+  const to = sp.to && DATE_RE.test(sp.to) ? sp.to : today;
 
   const [purchases, products, wallets, dues, vendors] = await Promise.all([
     prisma.purchase.findMany({
-      orderBy: { createdAt: "desc" },
-      take: 50,
+      where: {
+        purchaseDate: { gte: new Date(`${from}T00:00:00.000Z`), lte: new Date(`${to}T00:00:00.000Z`) },
+      },
+      orderBy: [{ purchaseDate: "desc" }, { createdAt: "desc" }],
+      take: LIST_LIMIT + 1,
       include: {
         items: { include: { product: { select: { name: true, sku: true, unit: true } } } },
       },
@@ -47,7 +64,7 @@ export default async function PurchasesPage() {
     paidAgg.map((r) => [r.refId!, Math.round(Number(r._sum.amount ?? 0) * 100) / 100])
   );
 
-  const rows: PurchaseRow[] = purchases.map((p) => {
+  const rows: PurchaseRow[] = purchases.slice(0, LIST_LIMIT).map((p) => {
     const total = Number(p.totalAmount);
     const paid = paidById.get(p.id) ?? 0;
     return {
@@ -59,6 +76,7 @@ export default async function PurchasesPage() {
       paidAmount: paid,
       dueAmount: Math.round((total - paid) * 100) / 100,
       paymentStatus: p.paymentStatus,
+      transportCost: Number(p.transportCost),
       notes: p.notes,
       items: p.items.map((it) => ({
         sku: it.product.sku,
@@ -89,6 +107,9 @@ export default async function PurchasesPage() {
   return (
     <PurchasesClient
       purchases={rows}
+      capped={purchases.length > LIST_LIMIT}
+      from={sp.from && DATE_RE.test(sp.from) ? sp.from : ""}
+      to={sp.to && DATE_RE.test(sp.to) ? sp.to : ""}
       products={options}
       wallets={walletOptions}
       dues={dues}

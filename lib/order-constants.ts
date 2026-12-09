@@ -56,6 +56,28 @@ export const ALLOWED_TRANSITIONS: Record<OrderStatusValue, OrderStatusValue[]> =
   REFUNDED: [],
 };
 
+// 9 Dec 2026 — Admin override (orders.status_override): any status → any of
+// these, with a reason, skipping ALLOWED_TRANSITIONS. Not DRAFT/LEAD/FOLLOW_UP
+// as targets (a draft has no GV number yet and gets one only through the
+// confirm path), and a DRAFT order is never overridden — confirm it first.
+export const STATUS_OVERRIDE_TARGETS: OrderStatusValue[] = [
+  "CONFIRMED",
+  "ON_HOLD",
+  "PACKED",
+  "HANDED_TO_COURIER",
+  "IN_TRANSIT",
+  "DELIVERED",
+  "COMPLETED",
+  "CANCELLED",
+  "RETURNED",
+  "REFUNDED",
+];
+
+export function statusOverrideTargets(from: OrderStatusValue): OrderStatusValue[] {
+  if (from === "DRAFT") return [];
+  return STATUS_OVERRIDE_TARGETS.filter((to) => to !== from);
+}
+
 // Edits only make sense before courier handover; later corrections go through
 // cancel/return flows. DRAFT is editable — details may change while the SE
 // chases the advance (CORRECTIONS Leads §10).

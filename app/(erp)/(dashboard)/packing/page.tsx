@@ -43,7 +43,7 @@ const COURIER_STATUSES = PACKING_PRINT_STATUSES.filter(
   (s) => s === "HANDED_TO_COURIER" || s === "IN_TRANSIT"
 );
 const SHIPPING_LIMIT = 200;
-const PACKING_TABS: PackingTab[] = ["pack", "packed", "courier", "returns"];
+const PACKING_TABS: PackingTab[] = ["ready", "waiting", "packed", "courier", "returns"];
 
 // The fields every after-packing row shows — names, picks, recipient, area,
 // the courier's side of the parcel. No money (the COD is added for Packed
@@ -60,6 +60,22 @@ const shippingSelect = {
   deliveryDateMode: true,
   requestedDeliveryDate: true,
   codAmount: true,
+  // 9 Dec 2026 — Packing sees which Sales Executive took the order.
+  salesExecutive: { select: { name: true } },
+  // 9 Dec 2026 — the SE may add photos/cards after packing; Packed rows show
+  // the print state so a late or changed kit gets (re)printed before sending.
+  printKits: {
+    select: {
+      status: true,
+      photoCount: true,
+      cardCount: true,
+      spec: true,
+      orphanedAt: true,
+      printedAt: true,
+      printCount: true,
+      printedBy: true,
+    },
+  },
   items: {
     select: {
       qty: true,
@@ -104,15 +120,17 @@ export default async function PackingQueuePage({
 }) {
   const session = await requirePagePermission("orders.pack");
   const params = await searchParams;
+  // "pack" = the old single "To pack" tab (old links land on Ready to pack).
   const initialTab = PACKING_TABS.includes(params.tab as PackingTab)
     ? (params.tab as PackingTab)
-    : "pack";
+    : "ready";
 
   const [orders, catalog, productMeta, permissions, printSettings, packedRows, courierRows, returnRows, integration] = await Promise.all([
     prisma.order.findMany({
       where: { status: "CONFIRMED" },
       orderBy: { createdAt: "asc" },
       include: {
+        salesExecutive: { select: { name: true } },
         items: {
           include: {
             product: { select: { name: true } },
@@ -169,7 +187,11 @@ export default async function PackingQueuePage({
 
   // Who printed — one lookup for the whole queue.
   const printerIds = [
-    ...new Set(orders.flatMap((o) => o.printKits.map((k) => k.printedBy).filter((v): v is number => v != null))),
+    ...new Set(
+      [...orders, ...packedRows].flatMap((o) =>
+        o.printKits.map((k) => k.printedBy).filter((v): v is number => v != null)
+      )
+    ),
   ];
   const printers = new Map(
     (printerIds.length
@@ -197,6 +219,8 @@ export default async function PackingQueuePage({
           line.qty += qty;
         } else {
           bucket.set(productId, {
+            productId,
+            short: 0,
             sku: meta?.sku ?? "",
             name: p.name,
             unit: meta?.unit ?? "pcs",
@@ -275,6 +299,7 @@ export default async function PackingQueuePage({
     return {
       id: o.id,
       orderNo: o.orderNo,
+      salesExecutiveName: o.salesExecutive.name,
       createdAt: o.createdAt.toISOString(),
       recipientName: o.recipientName,
       recipientPhoneBd: o.recipientPhoneBd,
@@ -311,6 +336,7 @@ export default async function PackingQueuePage({
         a.name.localeCompare(b.name)
       ),
       print: orderPrintStatus(o.printKits, (id) => printers.get(id) ?? null),
+      stockReady: true, // set by the allocation below
     };
   });
 
@@ -327,12 +353,36 @@ export default async function PackingQueuePage({
       a.createdAt.localeCompare(b.createdAt)
   );
 
+  // 9 Dec 2026 — Ready to pack vs Waiting for stock (like Antu Boutique).
+  // On-hand stock is handed out in packing priority (the order above): an
+  // order is READY when every stock-tracked piece still fits what is left;
+  // it then takes its share. An order that does not fit waits and takes
+  // nothing, so a later smaller order that fits can still be packed.
+  // Per-order items (cake, flowers — not stock-tracked) never block.
+  const remaining = new Map<number, number>();
+  for (const [id, p] of catalog.products) {
+    if (p.isStockTracked) remaining.set(id, Math.max(p.stockQty, 0));
+  }
+  for (const o of queue) {
+    for (const l of o.pickList) {
+      const left = remaining.get(l.productId) ?? 0;
+      l.short = Math.max(l.qty - left, 0);
+    }
+    o.stockReady = o.pickList.every((l) => l.short === 0);
+    if (o.stockReady) {
+      for (const l of o.pickList) {
+        remaining.set(l.productId, (remaining.get(l.productId) ?? 0) - l.qty);
+      }
+    }
+  }
+
   const toShipping = (
     o: (typeof packedRows)[number],
     withCod: boolean
   ): ShippingOrder => ({
     id: o.id,
     orderNo: o.orderNo,
+    salesExecutiveName: o.salesExecutive.name,
     status: o.status,
     recipientName: o.recipientName,
     recipientPhoneBd: o.recipientPhoneBd,
@@ -348,6 +398,7 @@ export default async function PackingQueuePage({
       return `${it.qty} × ${name}${picks.length > 0 ? ` (${picks.map((p) => p.name).join(", ")})` : ""}`;
     }),
     codAmount: withCod ? Number(o.codAmount) : null,
+    print: withCod ? orderPrintStatus(o.printKits, (id) => printers.get(id) ?? null) : null,
     shipment: o.shipment
       ? {
           id: o.shipment.id,

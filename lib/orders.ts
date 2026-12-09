@@ -3,7 +3,8 @@ import type { Session } from "next-auth";
 import { z } from "zod";
 import { prisma } from "./db";
 import { AuthzError } from "./authz";
-import { syncReservations, syncStockForStatus } from "./stock";
+import { syncReservations, syncStockForOverride, syncStockForStatus } from "./stock";
+import { HAND_DELIVERY_COURIER } from "./courier-constants";
 import {
   ALLOWED_TRANSITIONS,
   CUSTOMER_COUNTRIES,
@@ -16,6 +17,7 @@ import {
   PAYMENT_METHODS,
   RECIPIENT_RELATIONS,
   TRASH_RETENTION_DAYS,
+  statusOverrideTargets,
   type OrderStatusValue,
   type PaymentMethodValue,
 } from "./order-constants";
@@ -705,6 +707,91 @@ export async function applyStatusTransition(
   if (!opts.skipStockSync) {
     await syncStockForStatus(tx, order.id, to, userId, note);
   }
+}
+
+// 9 Dec 2026 — Admin status override (orders.status_override): ANY status → any
+// STATUS_OVERRIDE_TARGETS entry, skipping ALLOWED_TRANSITIONS. Caller checks the
+// permission, the reason and the COMPLETED due rule, and writes the audit log.
+// History is stamped "Admin override by <name>". Stock follows the new status
+// (syncStockForOverride) and a courier shipment, if the order has one, follows
+// the courier stages so delivered/returned reports stay true.
+export async function overrideOrderStatusTx(
+  tx: Prisma.TransactionClient,
+  order: { id: number; status: OrderStatusValue; cancelReason: string | null },
+  to: OrderStatusValue,
+  userId: number,
+  note: string
+) {
+  if (order.status === "DRAFT") {
+    throw new AuthzError(400, "A draft order is confirmed first (it has no GV number yet)");
+  }
+  if (!statusOverrideTargets(order.status).includes(to)) {
+    throw new AuthzError(400, `Cannot override ${order.status} to ${to}`);
+  }
+  const actor = await tx.user.findUnique({ where: { id: userId }, select: { name: true } });
+  const historyNote = `Admin override by ${actor?.name ?? `user #${userId}`} — ${note}`;
+
+  await tx.order.update({
+    where: { id: order.id },
+    data: {
+      status: to,
+      cancelReason: to === "CANCELLED" ? note : order.cancelReason,
+      updatedBy: userId,
+    },
+  });
+  await tx.orderStatusHistory.create({
+    data: { orderId: order.id, fromStatus: order.status, toStatus: to, byUser: userId, note: historyNote },
+  });
+
+  const shipment = await tx.shipment.findUnique({
+    where: { orderId: order.id },
+    select: {
+      id: true,
+      status: true,
+      deliveredAt: true,
+      returnedAt: true,
+      inTransitAt: true,
+      returnReceivedAt: true,
+      codReceived: true,
+      courier: { select: { name: true } },
+    },
+  });
+  // A Hand Delivery "shipment" is ours alone (no courier on the other side):
+  // moving the order back before delivery removes it, so the order can be
+  // hand delivered or sent to a courier again. Kept once its COD is received.
+  const preCourier = to === "CONFIRMED" || to === "ON_HOLD" || to === "PACKED" || to === "CANCELLED";
+  if (shipment && preCourier && shipment.courier.name === HAND_DELIVERY_COURIER && !shipment.codReceived) {
+    await tx.shipment.delete({ where: { id: shipment.id } });
+  } else if (shipment) {
+    const now = new Date();
+    const shipTo =
+      to === "COMPLETED"
+        ? "DELIVERED"
+        : to === "HANDED_TO_COURIER" || to === "IN_TRANSIT" || to === "DELIVERED" || to === "RETURNED"
+          ? to
+          : null;
+    if (shipTo && shipTo !== shipment.status) {
+      await tx.shipment.update({
+        where: { id: shipment.id },
+        data: {
+          status: shipTo,
+          deliveredAt: shipTo === "DELIVERED" ? (shipment.deliveredAt ?? now) : shipment.deliveredAt,
+          returnedAt: shipTo === "RETURNED" ? (shipment.returnedAt ?? now) : shipment.returnedAt,
+          ...(shipTo === "IN_TRANSIT" && shipment.inTransitAt == null
+            ? { inTransitAt: now, courierStatusAt: now }
+            : {}),
+          updatedBy: userId,
+        },
+      });
+    }
+  }
+
+  // A courier parcel coming back is restored by the Packing receive inspection
+  // (Returns tab), exactly like the courier flow — not here. A shipment whose
+  // return was already received once is never inspected again, so it restores now.
+  await syncStockForOverride(tx, order.id, order.status, to, userId, note, {
+    holdReturnRestore: to === "RETURNED" && shipment != null && shipment.returnReceivedAt == null,
+  });
 }
 
 // ---------- edit window (§4.2) ----------

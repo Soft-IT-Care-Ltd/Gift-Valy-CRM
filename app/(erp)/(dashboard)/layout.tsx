@@ -160,6 +160,8 @@ export default async function DashboardLayout({
   if (permissions.includes("expenses.create")) {
     moneyItems.push(
       { href: "/money/expenses", label: "Expenses" },
+      { href: "/money/fixed-costs", label: "Monthly Fixed Costs" },
+      { href: "/money/cash-flow", label: "Income vs Expense" },
       { href: "/money/expense-categories", label: "Expense Categories" }
     );
   }

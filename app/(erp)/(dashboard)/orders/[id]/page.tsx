@@ -18,9 +18,11 @@ import {
 } from "@/lib/orders";
 import {
   ALLOWED_TRANSITIONS,
+  statusOverrideTargets,
   EDITABLE_STATUSES,
 } from "@/lib/order-constants";
 import { COURIER_STAGE_STATUSES } from "@/lib/courier-constants";
+import { courierShipAccess } from "@/lib/courier-ship";
 import { getWhatsAppIntegration } from "@/lib/whatsapp";
 import { getCurrencyForCountry } from "@/lib/currency";
 import { OrderDetailClient } from "@/components/orders/order-detail-client";
@@ -125,6 +127,10 @@ export default async function OrderDetailPage({
       canVerifyPayment={permissions.includes("payments.verify")}
       canApprove={permissions.includes("orders.approve_edit")}
       allowedTransitions={allowedTransitions}
+      canHandDeliver={order.status === "PACKED" && !order.shipment && courierShipAccess(permissions) != null}
+      overrideTargets={
+        permissions.includes("orders.status_override") ? statusOverrideTargets(order.status) : []
+      }
       wallets={wallets}
       waApiEnabled={!!waIntegration?.isEnabled}
       currency={currency}

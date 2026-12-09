@@ -192,3 +192,11 @@ export const COURIER_PRESETS = [
   "Sundarban",
   "Paperfly",
 ] as const;
+
+// 9 Dec 2026 — "Hand Delivery": a packed order delivered straight from the
+// warehouse by our own person, no courier. Stored as a shipment of the system
+// courier with this name (fee 0, cost 0), so delivered reports and the COD
+// list treat it like any delivery. Client-safe for the badge.
+export const HAND_DELIVERY_COURIER = "Hand Delivery";
+export const HAND_DELIVERY_LABEL = "🤝 Hand Delivered";
+export const HAND_DELIVERY_LABEL_BN = "ওয়্যারহাউস থেকে হাতে ডেলিভারি";

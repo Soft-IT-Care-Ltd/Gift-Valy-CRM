@@ -121,7 +121,7 @@ export function OrderPrintKits({
         <CardTitle>ছবি ও কার্ড / Photos &amp; cards</CardTitle>
         <CardDescription>
           {locked
-            ? "অর্ডার প্যাক হয়ে গেছে — শুধু দেখা যাবে / The order is packed — view only (Admin/Manager can still change)."
+            ? "অর্ডারটি বন্ধ হয়ে গেছে — শুধু দেখা যাবে / The order is closed — view only (Admin/Manager can still change)."
             : canEdit
               ? "Customer photos and wishing cards for printing. Changes save at once."
               : "View only."}
