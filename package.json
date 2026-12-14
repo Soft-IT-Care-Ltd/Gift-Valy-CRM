@@ -12,6 +12,7 @@
     "postinstall": "prisma generate",
     "lint": "eslint",
     "test:payment-sms": "tsx --test tests/payment-sms-parse.test.ts",
+    "test:customers": "tsx --test tests/customer-phone.test.ts tests/customer-import.test.ts",
     "test:bom": "tsx --test tests/bom.test.ts",
     "test:purchase-planner": "tsx --test tests/purchase-planner.test.ts",
     "test:print": "tsx --test tests/print.test.ts tests/print-photos.test.ts tests/print-pdf.test.ts",
