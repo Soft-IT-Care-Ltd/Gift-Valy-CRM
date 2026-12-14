@@ -129,11 +129,11 @@ function planClients(
   }
   for (const p of plans.values()) {
     if (!p.local && p.country === "Bangladesh") p.country = p.phone.country ?? "Other";
-    // The sheet's "Customer Name": the newest non-empty one.
-    const named = p.orders
-      .filter((o) => o.nameOnSheet && !/^\+?\d[\d\s-]*$/.test(o.nameOnSheet))
-      .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
-    p.name = named[0]?.nameOnSheet?.slice(0, 120) ?? "";
+    // The sheet's "Customer Name" column holds the RECIPIENT's name (it
+    // matches Steadfast's Recipient Name on 95% of linked parcels), so the
+    // client's own name is unknown: left empty for staff to fill in on the
+    // first call. The recipient names stay on each legacy order.
+    p.name = "";
   }
   return [...plans.values()];
 }
@@ -253,7 +253,6 @@ export async function importOrderSheet(
         await tx.customer.update({
           where: { id: p.existingId },
           data: {
-            ...(p.name ? { name: p.name } : {}),
             country: p.country,
             isLocal: p.local,
             updatedBy: opts.userId,

@@ -128,6 +128,13 @@ function whereClause(f: CustomerListFilters): Prisma.Sql {
     if (key && key.startsWith("+")) {
       phoneConds.push(Prisma.sql`t.phone_foreign = ${key}`);
     }
+    // Recipient names too: the old sheet only has the recipient's name.
+    phoneConds.push(
+      Prisma.sql`EXISTS (SELECT 1 FROM legacy_orders l WHERE l.customer_id = t.id
+                   AND l.name_on_sheet ILIKE ${like})`,
+      Prisma.sql`EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = t.id AND o.deleted_at IS NULL
+                   AND o.recipient_name ILIKE ${like})`
+    );
     conds.push(
       Prisma.sql`(t.name ILIKE ${like} ${
         phoneConds.length ? Prisma.sql`OR ${Prisma.join(phoneConds, " OR ")}` : Prisma.empty

@@ -8,7 +8,7 @@
 // columns is read; the same order seen in two tabs counts once.
 
 import type { Cell, SheetData } from "./xlsx-read";
-import { decideParties, type ParsedPhone } from "./customer-phone";
+import { decideParties, extractPhones, type ParsedPhone } from "./customer-phone";
 
 // ---------------------------------------------------------------- helpers
 
@@ -210,6 +210,11 @@ export interface TabReport {
   orders: number; // rows kept (after dropping duplicates)
   duplicates: number; // same order already read from another tab/row
   noNumber: number; // rows with no usable phone number
+  // Rows with no number in the customer column and only a Bangladesh number
+  // for the recipient: the buyer's number was never written down, and the
+  // recipient is not the client (they're the gift's receiver), so these rows
+  // add no one to the call list.
+  recipientOnly: number;
 }
 
 export interface SheetParseResult {
@@ -248,6 +253,7 @@ export function parseOrderSheet(sheets: SheetData[]): SheetParseResult {
       orders: 0,
       duplicates: 0,
       noNumber: 0,
+      recipientOnly: 0,
     };
     tabs.push(report);
     if (!header) continue;
@@ -273,6 +279,10 @@ export function parseOrderSheet(sheets: SheetData[]): SheetParseResult {
         report.noNumber++;
         continue;
       }
+      if (parties.local && !extractPhones(customerCell).length) {
+        report.recipientOnly++;
+        continue;
+      }
 
       const orderStatus = text(get(r, "orderStatus"));
       const deliveryStatus = text(get(r, "deliveryStatus"));
@@ -289,9 +299,9 @@ export function parseOrderSheet(sheets: SheetData[]): SheetParseResult {
         date: sheetDate(get(r, "date")),
         client: parties.client,
         local: parties.local,
-        recipient: parties.recipient && parties.recipient !== parties.client
-          ? parties.recipient
-          : parties.local
+        // The buyer's own number written in both columns isn't a recipient.
+        recipient:
+          parties.recipient && parties.recipient.e164 !== parties.client.e164
             ? parties.recipient
             : null,
         otherPhones: parties.extra

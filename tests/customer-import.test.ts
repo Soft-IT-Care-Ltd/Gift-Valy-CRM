@@ -75,6 +75,11 @@ test("order sheet: tabs, header row, number sides, duplicates", () => {
         "Product Name": "Saree", "Product Price": 3000, "Order Status": "Confirmed",
         "Customer's Contact": "01911000004",
       }),
+      // Only the recipient's BD number: the buyer is unknown — skipped.
+      row({
+        Date: "2025-05-05", "Customer Name": "Nila", "Reciever's Contact": "01811000009",
+        "Product Name": "Cake", "Product Price": 900, "Order Status": "Confirmed",
+      }),
       // No number at all.
       row({ Date: "2025-05-06", "Customer Name": "Facebook name", "Product Name": "Cake" }),
       row({}),
@@ -103,11 +108,11 @@ test("order sheet: tabs, header row, number sides, duplicates", () => {
   const { orders, tabs } = parseOrderSheet([manual, lead2026, noPhones]);
   assert.equal(orders.length, 4);
   assert.deepEqual(
-    tabs.map((t) => [t.tab, t.used, t.orders, t.duplicates, t.noNumber]),
+    tabs.map((t) => [t.tab, t.used, t.orders, t.duplicates, t.noNumber, t.recipientOnly]),
     [
-      ["Manual Lead", true, 3, 0, 1],
-      ["Lead 2026", true, 1, 1, 0],
-      ["Panjabi and Saree", false, 0, 0, 0],
+      ["Manual Lead", true, 3, 0, 1, 1],
+      ["Lead 2026", true, 1, 1, 0, 0],
+      ["Panjabi and Saree", false, 0, 0, 0, 0],
     ]
   );
   const [a, b, c, d] = orders;

@@ -132,7 +132,7 @@ export function CustomersClient({
             <div className="grid gap-1 md:col-span-2">
               <Label>Search</Label>
               <Input
-                placeholder="Name, client number or recipient number"
+                placeholder="Client or recipient: name or number"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
               />
@@ -280,7 +280,7 @@ export function CustomersClient({
                     </TableCell>
                     <TableCell>
                       <Link href={`/customers/${r.id}`} className="font-medium hover:underline">
-                        {r.name || "(no name)"}
+                        {r.name || "(name not known)"}
                       </Link>
                       <div className="text-xs text-muted-foreground">
                         {r.country}

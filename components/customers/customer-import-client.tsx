@@ -45,7 +45,7 @@ export function CustomerImportClient({
         <Uploader
           kind="sheet"
           title="2. Old Google order sheet"
-          help="In Google Sheets: File → Download → Microsoft Excel (.xlsx). Every tab with Customer's Contact and Receiver's Contact columns is read. A new upload replaces the previous sheet import; customers and call notes stay."
+          help="In Google Sheets: File → Download → Microsoft Excel (.xlsx). Every tab with Customer's Contact and Receiver's Contact columns is read. If the whole file is too big, download each order tab as CSV (File → Download → CSV) and pick all the CSV files together. The sheet's Customer Name is the recipient's name, so clients come in without a name; add it after the call. A new upload replaces the previous sheet import; customers and call notes stay."
         />
       </div>
       <Card>
@@ -70,21 +70,21 @@ export function CustomerImportClient({
 
 function Uploader({ kind, title, help }: { kind: Kind; title: string; help: string }) {
   const router = useRouter();
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function send(dryRun: boolean) {
-    if (!file) return;
-    if (file.size > MAX_BYTES) {
-      toast.error("File must be 25MB or smaller");
+    if (!files.length) return;
+    if (files.reduce((n, f) => n + f.size, 0) > MAX_BYTES) {
+      toast.error("Files must be 25MB or smaller in total");
       return;
     }
     setBusy(true);
     try {
       const form = new FormData();
-      form.set("file", file);
+      for (const f of files) form.append("file", f);
       form.set("kind", kind);
       form.set("dryRun", dryRun ? "1" : "0");
       const res = await fetch("/api/customers/import", { method: "POST", body: form });
@@ -113,14 +113,15 @@ function Uploader({ kind, title, help }: { kind: Kind; title: string; help: stri
         <Input
           type="file"
           accept=".xlsx,.csv"
+          multiple={kind === "sheet"}
           onChange={(e) => {
-            setFile(e.target.files?.[0] ?? null);
+            setFiles(Array.from(e.target.files ?? []));
             setSummary(null);
             setDone(false);
           }}
         />
         <div className="flex gap-2">
-          <Button variant="outline" disabled={!file || busy} onClick={() => send(true)}>
+          <Button variant="outline" disabled={!files.length || busy} onClick={() => send(true)}>
             {busy && !summary ? "Reading…" : "Check file"}
           </Button>
           {summary && !done && (
@@ -152,7 +153,15 @@ function Line({ label, value }: { label: string; value: string }) {
 }
 
 function SheetSummary({ s }: { s: Summary }) {
-  const tabs = (s.tabs as { tab: string; used: boolean; orders: number; duplicates: number; noNumber: number }[]) ?? [];
+  const tabs =
+    (s.tabs as {
+      tab: string;
+      used: boolean;
+      orders: number;
+      duplicates: number;
+      noNumber: number;
+      recipientOnly?: number;
+    }[]) ?? [];
   const byStatus = (s.byStatus as Record<string, number>) ?? {};
   const byCountry = Object.entries((s.byCountry as Record<string, number>) ?? {}).sort(
     (a, b) => b[1] - a[1]
@@ -190,8 +199,8 @@ function SheetSummary({ s }: { s: Summary }) {
           value={
             t.used
               ? `${n(t.orders)} orders${t.duplicates ? `, ${n(t.duplicates)} repeats` : ""}${
-                  t.noNumber ? `, ${n(t.noNumber)} no number` : ""
-                }`
+                  t.recipientOnly ? `, ${n(t.recipientOnly)} no buyer number` : ""
+                }${t.noNumber ? `, ${n(t.noNumber)} no number` : ""}`
               : "skipped"
           }
         />

@@ -71,7 +71,7 @@ export function CustomerDetailClient({
           <Link href="/customers" className="text-sm text-muted-foreground hover:underline">
             ← Customers
           </Link>
-          <h1 className="text-2xl font-semibold">{customer.name || "(no name)"}</h1>
+          <h1 className="text-2xl font-semibold">{customer.name || "(name not known)"}</h1>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
             <span className="font-mono">{customer.phone}</span>
             <Badge variant="outline">{customer.country}</Badge>
@@ -333,7 +333,7 @@ function LogCallDialog({
         <DialogHeader>
           <DialogTitle>Log a call</DialogTitle>
           <DialogDescription>
-            {customer.name || "(no name)"} · {customer.phone}
+            {customer.name || "(name not known)"} · {customer.phone}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">
