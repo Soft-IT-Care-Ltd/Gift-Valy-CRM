@@ -50,6 +50,7 @@ model User {
   rosterAssignments  RosterAssignment[]       @relation("UserRoster")
   damageInspections  DamageLog[]              @relation("DamageInspections")
   notifications      Notification[]           @relation("UserNotifications")
+  customerFollowUps  CustomerFollowUp[]       @relation("CustomerFollowUps")
 
   @@map("users")
 }
@@ -756,10 +757,147 @@ model Customer {
   createdBy    Int?     @map("created_by")
   updatedBy    Int?     @map("updated_by")
 
-  orders    Order[]
-  occasions CustomerOccasion[]
+  // Customer list (Dec 2026) — where the row came from, follow-up calls.
+  // is_local: a buyer in Bangladesh (no foreign number on any order).
+  // phone_needs_check: the foreign number was typed without its country code
+  // ("05…"), so phone_foreign holds the digits as typed — staff fix it.
+  source          CustomerSource @default(STAFF)
+  isLocal         Boolean        @default(false) @map("is_local")
+  phoneNeedsCheck Boolean        @default(false) @map("phone_needs_check")
+  lastContactedAt DateTime?      @map("last_contacted_at")
+  nextFollowUpAt  DateTime?      @map("next_follow_up_at") @db.Date
 
+  orders       Order[]
+  occasions    CustomerOccasion[]
+  legacyOrders LegacyOrder[]
+  followUps    CustomerFollowUp[]
+
+  @@index([nextFollowUpAt])
   @@map("customers")
+}
+
+// Customer list (Dec 2026) — STAFF = made by the order form / website;
+// IMPORT = first seen in the old Google order sheet.
+enum CustomerSource {
+  STAFF
+  IMPORT
+}
+
+// One import of the old order sheet or a Steadfast consignment export.
+// summary = the counts shown after the import (rows read, clients, skipped…).
+model CustomerImport {
+  id        Int                @id @default(autoincrement())
+  kind      CustomerImportKind
+  fileName  String             @map("file_name")
+  summary   Json
+  createdAt DateTime           @default(now()) @map("created_at")
+  createdBy Int?               @map("created_by")
+
+  @@map("customer_imports")
+}
+
+enum CustomerImportKind {
+  ORDER_SHEET
+  COURIER
+}
+
+// An order from the old Google order sheet (before the CRM). Never an Order:
+// those carry GV numbers from order_sequences (CLAUDE.md rule 6). A new sheet
+// import replaces every legacy order (the sheet is the source of truth for its
+// own rows); courier data lives in courier_consignments and is linked by
+// consignment id, or by recipient number + date when the sheet has no id.
+model LegacyOrder {
+  id                 Int               @id @default(autoincrement())
+  importId           Int               @map("import_id")
+  customerId         Int               @map("customer_id")
+  sourceTab          String            @map("source_tab")
+  sourceRow          Int               @map("source_row")
+  orderDate          DateTime?         @map("order_date") @db.Date
+  nameOnSheet        String?           @map("name_on_sheet")
+  recipientPhoneBd   String?           @map("recipient_phone_bd")
+  otherPhones        String[]          @default([]) @map("other_phones")
+  productName        String?           @map("product_name")
+  quantity           Int?
+  amount             Decimal           @default(0) @db.Decimal(12, 2)
+  advanceAmount      Decimal           @default(0) @map("advance_amount") @db.Decimal(12, 2)
+  codAmount          Decimal           @default(0) @map("cod_amount") @db.Decimal(12, 2)
+  executiveName      String?           @map("executive_name")
+  occasion           String?
+  sheetStatus        String?           @map("sheet_status")
+  // What the sheet's Delivery ID column holds (a Steadfast consignment id).
+  sheetConsignment   String?           @map("sheet_consignment")
+  // The consignment this order is linked to (by id, or by number + date).
+  consignmentId      String?           @map("consignment_id")
+  status             LegacyOrderStatus
+  // The status the sheet's own words give; `status` = this, overridden by
+  // the linked courier consignment's result (kept so a later courier import
+  // can re-link without re-reading the sheet).
+  sheetDerivedStatus LegacyOrderStatus @map("sheet_derived_status")
+  createdAt          DateTime          @default(now()) @map("created_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@index([recipientPhoneBd])
+  @@index([consignmentId])
+  @@index([orderDate])
+  @@map("legacy_orders")
+}
+
+// DELIVERED / PARTLY_DELIVERED / CANCELLED / RETURNED come from the courier
+// (or the sheet's own delivery note); CONFIRMED = a confirmed order with no
+// delivery news; LEAD = a reminder / follow-up row that never became an order.
+enum LegacyOrderStatus {
+  CONFIRMED
+  DELIVERED
+  PARTLY_DELIVERED
+  CANCELLED
+  RETURNED
+  LEAD
+}
+
+// One parcel from a Steadfast consignment export (the shared account also
+// carries other brands' parcels; only those linked to a legacy order count).
+model CourierConsignment {
+  consignmentId    String    @id @map("consignment_id")
+  importId         Int       @map("import_id")
+  createdOn        DateTime? @map("created_on")
+  invoice          String?
+  recipientName    String?   @map("recipient_name")
+  recipientPhoneBd String?   @map("recipient_phone_bd")
+  deliveryStatus   String    @map("delivery_status")
+  deliveredAt      DateTime? @map("delivered_at")
+  codAmount        Decimal   @default(0) @map("cod_amount") @db.Decimal(12, 2)
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  @@index([recipientPhoneBd])
+  @@map("courier_consignments")
+}
+
+// A follow-up call (or WhatsApp) to a customer, from the Customers page.
+model CustomerFollowUp {
+  id             Int             @id @default(autoincrement())
+  customerId     Int             @map("customer_id")
+  outcome        FollowUpOutcome
+  note           String?
+  nextFollowUpAt DateTime?       @map("next_follow_up_at") @db.Date
+  createdAt      DateTime        @default(now()) @map("created_at")
+  createdBy      Int             @map("created_by")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  user     User     @relation("CustomerFollowUps", fields: [createdBy], references: [id])
+
+  @@index([customerId, createdAt])
+  @@map("customer_follow_ups")
+}
+
+enum FollowUpOutcome {
+  NO_ANSWER
+  CALL_BACK
+  INTERESTED
+  ORDERED
+  NOT_INTERESTED
+  WRONG_NUMBER
 }
 
 // CORRECTIONS Orders §7 — the customer↔recipient occasion profile. One row per

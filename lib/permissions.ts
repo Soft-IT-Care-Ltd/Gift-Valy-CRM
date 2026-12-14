@@ -109,6 +109,10 @@ export const PERMISSION_DEFS: PermissionDef[] = [
     label: "Courier entry & tracking from the Packing queue",
     group: "Courier",
   },
+  // Customers — 14 Dec 2026: the follow-up call list built from the old
+  // order sheet + courier export (amounts spent are sales totals, not costs).
+  { key: "customers.view", label: "Customer list & follow-up calls", group: "Customers" },
+  { key: "customers.import", label: "Import old order sheet / courier export", group: "Customers" },
   // Reports
   { key: "reports.own", label: "Own reports", group: "Reports" },
   { key: "reports.team", label: "Team reports", group: "Reports" },
@@ -152,6 +156,7 @@ export const ROLE_MATRIX: Record<RoleName, string[]> = {
     "catalog.view", "catalog.manage", "website.home",
     "stock.view", "stock.adjust",
     "courier.manage", "courier.ship",
+    "customers.view", "customers.import",
     "reports.own", "reports.team", "reports.all",
     "targets.view_own", "targets.view_team", "targets.manage",
     "attendance.own", "attendance.view_all",
@@ -164,6 +169,7 @@ export const ROLE_MATRIX: Record<RoleName, string[]> = {
     "print.edit",
     "payments.create",
     "catalog.view",
+    "customers.view",
     "reports.own", "reports.team",
     "targets.view_own", "targets.view_team",
     "attendance.own",
