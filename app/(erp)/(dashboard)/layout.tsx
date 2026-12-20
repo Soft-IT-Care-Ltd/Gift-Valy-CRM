@@ -88,6 +88,11 @@ export default async function DashboardLayout({
   if (permissions.includes("orders.view_own")) {
     salesItems.push({ href: "/occasions", label: "Occasions" });
   }
+  // 14 Dec 2026 — Customers: everyone who ever ordered (CRM + old sheet),
+  // ranked by spend / order count, with the follow-up call log.
+  if (permissions.includes("customers.view")) {
+    salesItems.push({ href: "/customers", label: "Customers" });
+  }
   addGroup("Sales", "sales", salesItems);
 
   const catalogItems: NavLeaf[] = [];
