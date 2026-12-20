@@ -86,6 +86,29 @@ interface DraftLine {
   unitCost: string;
 }
 
+/** 20 Dec 2026 — a hand-typed line: bought, but not in the product list. */
+interface ExtraLine {
+  name: string;
+  qty: string;
+  unitCost: string;
+}
+
+/** 20 Dec 2026 — a saved requirement sheet / purchase draft. */
+export interface PurchaseDraftRow {
+  id: number;
+  title: string | null;
+  supplierName: string;
+  purchaseDate: string | null;
+  notes: string | null;
+  lines: { productId: number; qty: number; unitCost: number | null }[];
+  extras: { name: string; qty: number; unitCost: number | null }[];
+  updatedAt: string;
+  /** Goods total of the priced lines. */
+  total: number;
+}
+
+const numOrNull = (v: string) => (v.trim() === "" || !(Number(v) >= 0) ? null : Number(v));
+
 const todayDhaka = () =>
   new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Dhaka",
@@ -113,8 +136,10 @@ export function PurchasesClient({
   wallets,
   dues,
   vendorNames,
+  drafts = [],
 }: {
   vendorNames: string[];
+  drafts?: PurchaseDraftRow[];
   purchases: PurchaseRow[];
   capped?: boolean;
   from?: string; // applied date filter (YYYY-MM-DD, "" = default this month)
@@ -139,6 +164,11 @@ export function PurchasesClient({
     { productId: "", qty: "", unitCost: "" },
   ]);
   const [saving, setSaving] = useState(false);
+  // 20 Dec 2026 — extra (hand-typed) lines, and the draft being edited.
+  const [extras, setExtras] = useState<ExtraLine[]>([]);
+  const [draftId, setDraftId] = useState<number | null>(null);
+  const [draftTitle, setDraftTitle] = useState("");
+  const [sheetBusy, setSheetBusy] = useState<"draft" | "pdf" | "png" | null>(null);
 
   const productById = useMemo(
     () => new Map(products.map((p) => [String(p.id), p])),
@@ -176,11 +206,13 @@ export function PurchasesClient({
     }
   }, []);
 
-  const total = lines.reduce((s, l) => {
-    const q = Number(l.qty);
-    const c = Number(l.unitCost);
-    return s + (q > 0 && c >= 0 ? q * c : 0);
-  }, 0);
+  const total = round2(
+    [...lines, ...extras].reduce((s, l) => {
+      const q = Number(l.qty);
+      const c = Number(l.unitCost);
+      return s + (q > 0 && c >= 0 ? q * c : 0);
+    }, 0)
+  );
 
   // Cash paid now depends on the chosen status; the rest becomes a supplier due.
   const payingNow =
@@ -204,6 +236,122 @@ export function PurchasesClient({
     setTransportCost("");
     setTransportWalletId("");
     setLines([{ productId: "", qty: "", unitCost: "" }]);
+    setExtras([]);
+    setDraftId(null);
+    setDraftTitle("");
+  }
+
+  // ---------- 20 Dec 2026 — drafts + the sheet as PDF / image ----------
+
+  /** The form as a draft / sheet body (prices may be empty). */
+  function sheetBody() {
+    return {
+      title: draftTitle.trim() || null,
+      supplierName: supplierName.trim(),
+      purchaseDate: purchaseDate || null,
+      notes: notes.trim() || null,
+      lines: lines
+        .filter((l) => l.productId)
+        .map((l) => ({
+          productId: Number(l.productId),
+          qty: Math.max(0, Math.floor(Number(l.qty) || 0)),
+          unitCost: numOrNull(l.unitCost),
+        })),
+      extras: extras
+        .filter((x) => x.name.trim())
+        .map((x) => ({
+          name: x.name.trim(),
+          qty: Math.max(0, Math.floor(Number(x.qty) || 0)),
+          unitCost: numOrNull(x.unitCost),
+        })),
+    };
+  }
+
+  async function saveDraft() {
+    const body = sheetBody();
+    if (body.lines.length === 0 && body.extras.length === 0) {
+      return toast.error("Add at least one line first");
+    }
+    setSheetBusy("draft");
+    const res = await fetch(draftId ? `/api/purchases/drafts/${draftId}` : "/api/purchases/drafts", {
+      method: draftId ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    setSheetBusy(null);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return toast.error(data?.error ?? "Could not save the draft");
+    setDraftId(data.id);
+    toast.success("ড্রাফট সেভ হয়েছে / Draft saved — nothing is recorded until you record the purchase");
+    router.refresh();
+  }
+
+  async function downloadSheet(format: "pdf" | "png", body = sheetBody()) {
+    if (body.lines.length === 0 && body.extras.length === 0) {
+      return toast.error("Add at least one line first");
+    }
+    setSheetBusy(format);
+    try {
+      const res = await fetch(`/api/purchases/sheet?format=${format}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        toast.error(data?.error ?? "Could not make the file");
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `requirement-sheet-${(body.purchaseDate ?? todayDhaka()).replace(/-/g, "")}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } finally {
+      setSheetBusy(null);
+    }
+  }
+
+  function openDraft(d: PurchaseDraftRow) {
+    reset();
+    setDraftId(d.id);
+    setDraftTitle(d.title ?? "");
+    setSupplierName(d.supplierName);
+    if (d.purchaseDate) setPurchaseDate(d.purchaseDate);
+    setNotes(d.notes ?? "");
+    setLines(
+      d.lines.length
+        ? d.lines.map((l) => ({
+            productId: String(l.productId),
+            qty: String(l.qty),
+            unitCost: l.unitCost == null ? "" : String(l.unitCost),
+          }))
+        : [{ productId: "", qty: "", unitCost: "" }]
+    );
+    setExtras(
+      d.extras.map((x) => ({ name: x.name, qty: String(x.qty), unitCost: x.unitCost == null ? "" : String(x.unitCost) }))
+    );
+    setOpen(true);
+  }
+
+  async function deleteDraft(d: PurchaseDraftRow) {
+    if (!confirm(`Delete the draft${d.title ? ` "${d.title}"` : ""}?`)) return;
+    const res = await fetch(`/api/purchases/drafts/${d.id}`, { method: "DELETE" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      return toast.error(data?.error ?? "Could not delete the draft");
+    }
+    if (draftId === d.id) setDraftId(null);
+    toast.success("Draft deleted");
+    router.refresh();
+  }
+
+  function setExtra(i: number, patch: Partial<ExtraLine>) {
+    setExtras((prev) => prev.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   }
 
   // 9 Dec 2026 — list totals (what is shown) + the date filter.
@@ -251,8 +399,25 @@ export function PurchasesClient({
         qty: Number(l.qty),
         unitCost: Number(l.unitCost),
       }));
+    // Extra rows with anything typed are used; an untouched row is ignored.
+    const usedExtras = extras.filter((x) => x.name.trim() || x.qty.trim() || x.unitCost.trim());
+    const extraItems = usedExtras.map((x) => ({
+      name: x.name.trim(),
+      qty: Number(x.qty),
+      unitCost: Number(x.unitCost),
+    }));
     if (!supplierName.trim()) return toast.error("Supplier name is required");
-    if (items.length === 0) return toast.error("Add at least one product line");
+    if (items.length === 0 && extraItems.length === 0)
+      return toast.error("Add at least one product or extra item line");
+    if (
+      usedExtras.some(
+        (x) => !x.name.trim() || !(Number(x.qty) >= 1) || x.unitCost.trim() === "" || !(Number(x.unitCost) >= 0)
+      )
+    )
+      return toast.error("Every extra item needs a name, a quantity and a price");
+    // A draft may have lines without a price; a purchase can't.
+    if (lines.some((l) => l.productId && Number(l.qty) > 0 && (l.unitCost.trim() === "" || !(Number(l.unitCost) >= 0))))
+      return toast.error("Set the unit price of every product line");
     const ids = new Set(items.map((i) => i.productId));
     if (ids.size !== items.length)
       return toast.error("Duplicate product — merge into one line");
@@ -280,6 +445,8 @@ export function PurchasesClient({
         transportWalletId:
           transport > 0 ? Number(transportWalletId || walletId) || null : null,
         items,
+        extras: extraItems,
+        draftId,
       }),
     });
     setSaving(false);
@@ -288,7 +455,11 @@ export function PurchasesClient({
       toast.error(data?.error ?? "Failed to save purchase");
       return;
     }
-    toast.success("Purchase recorded — stock and avg cost updated");
+    toast.success(
+      draftId
+        ? "Purchase recorded from the draft — stock and avg cost updated, draft removed"
+        : "Purchase recorded — stock and avg cost updated"
+    );
     setOpen(false);
     reset();
     router.refresh();
@@ -422,12 +593,80 @@ export function PurchasesClient({
         </CardContent>
       </Card>
 
+      {drafts.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>ড্রাফট / Saved drafts</CardTitle>
+            <CardDescription>
+              Requirement sheets kept for later — nothing is recorded (no stock, no money) until you open
+              one and record the purchase.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Draft</TableHead>
+                    <TableHead>Supplier</TableHead>
+                    <TableHead className="text-right">Lines</TableHead>
+                    <TableHead className="text-right">Total</TableHead>
+                    <TableHead>Saved</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {drafts.map((d) => (
+                    <TableRow key={d.id}>
+                      <TableCell className="font-medium">{d.title || `Draft #${d.id}`}</TableCell>
+                      <TableCell>{d.supplierName || "—"}</TableCell>
+                      <TableCell className="text-right">{d.lines.length + d.extras.length}</TableCell>
+                      <TableCell className="text-right">{money(d.total)}</TableCell>
+                      <TableCell className="whitespace-nowrap text-muted-foreground">
+                        {formatDate(d.updatedAt)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex justify-end gap-2">
+                          <Button size="sm" onClick={() => openDraft(d)}>
+                            Open
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={sheetBusy !== null}
+                            onClick={() =>
+                              downloadSheet("pdf", {
+                                title: d.title,
+                                supplierName: d.supplierName,
+                                purchaseDate: d.purchaseDate,
+                                notes: d.notes,
+                                lines: d.lines,
+                                extras: d.extras,
+                              })
+                            }
+                          >
+                            PDF
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => deleteDraft(d)}>
+                            Delete
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <SupplierDues dues={dues} wallets={wallets} />
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader>
-            <DialogTitle>New purchase</DialogTitle>
+            <DialogTitle>{draftId ? "New purchase · from a draft" : "New purchase"}</DialogTitle>
             <DialogDescription>
               Only stock-tracked products appear here; perishables are costed per
               order.
@@ -548,6 +787,62 @@ export function PurchasesClient({
               </Button>
             </div>
 
+            {/* 20 Dec 2026 — bought but not in the product list: typed by
+                hand. Counts in the total (paid / due), never in stock. */}
+            <div className="grid gap-2 rounded-md border p-3">
+              <Label>অতিরিক্ত জিনিস / Extra items (not in the product list)</Label>
+              <p className="text-xs text-muted-foreground">
+                হাতে লিখে যোগ করুন — টোটালে যোগ হবে, স্টকে নয় / Typed by hand — added to the total, not to stock.
+              </p>
+              {extras.map((x, i) => (
+                <div key={i} className="flex flex-wrap items-end gap-2">
+                  <Input
+                    className="min-w-52 flex-1"
+                    placeholder="Item name"
+                    value={x.name}
+                    onChange={(e) => setExtra(i, { name: e.target.value })}
+                  />
+                  <Input
+                    className="w-24"
+                    type="number"
+                    min={1}
+                    placeholder="Qty"
+                    value={x.qty}
+                    onChange={(e) => setExtra(i, { qty: e.target.value })}
+                  />
+                  <Input
+                    className="w-28"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    placeholder="Unit cost"
+                    value={x.unitCost}
+                    onChange={(e) => setExtra(i, { unitCost: e.target.value })}
+                  />
+                  <div className="w-24 pb-2 text-right text-sm text-muted-foreground">
+                    {Number(x.qty) > 0 && Number(x.unitCost) >= 0 ? money(round2(Number(x.qty) * Number(x.unitCost))) : ""}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setExtras((prev) => prev.filter((_, j) => j !== i))}
+                  >
+                    ✕
+                  </Button>
+                </div>
+              ))}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-fit"
+                onClick={() => setExtras((prev) => [...prev, { name: "", qty: "", unitCost: "" }])}
+              >
+                + Add extra item
+              </Button>
+            </div>
+
             {/* Payment details — conditional on the status (SPEC §6.3). */}
             <div className="grid gap-3 rounded-md border p-3 sm:grid-cols-3">
               {paymentStatus === "PARTIAL" && (
@@ -652,6 +947,15 @@ export function PurchasesClient({
             </div>
 
             <div className="grid gap-2">
+              <Label>Draft / sheet name (optional)</Label>
+              <Input
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                placeholder="e.g. Chawkbazar list — 21 Dec"
+              />
+            </div>
+
+            <div className="grid gap-2">
               <Label>Notes (optional)</Label>
               <Textarea
                 value={notes}
@@ -674,13 +978,27 @@ export function PurchasesClient({
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={save} disabled={saving}>
-              {saving ? "Saving…" : "Record purchase"}
-            </Button>
+          <DialogFooter className="flex-wrap gap-2 sm:justify-between">
+            {/* 20 Dec 2026 — keep the sheet as a draft, or download it. */}
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={saveDraft} disabled={sheetBusy !== null}>
+                {sheetBusy === "draft" ? "Saving…" : draftId ? "Update draft" : "Save as draft"}
+              </Button>
+              <Button variant="outline" onClick={() => downloadSheet("pdf")} disabled={sheetBusy !== null}>
+                {sheetBusy === "pdf" ? "Making…" : "Download PDF"}
+              </Button>
+              <Button variant="outline" onClick={() => downloadSheet("png")} disabled={sheetBusy !== null}>
+                {sheetBusy === "png" ? "Making…" : "Download image"}
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={save} disabled={saving}>
+                {saving ? "Saving…" : "Record purchase"}
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>

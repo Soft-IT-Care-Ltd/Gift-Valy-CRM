@@ -6,8 +6,10 @@ import type { WalletOption } from "@/lib/wallet";
 import {
   PurchasesClient,
   type ProductOption,
+  type PurchaseDraftRow,
   type PurchaseRow,
 } from "@/components/purchases/purchases-client";
+import { parseDraftExtras, parseDraftLines } from "@/lib/purchase-drafts";
 
 export const dynamic = "force-dynamic";
 
@@ -29,7 +31,7 @@ export default async function PurchasesPage({
   const from = sp.from && DATE_RE.test(sp.from) ? sp.from : `${today.slice(0, 7)}-01`;
   const to = sp.to && DATE_RE.test(sp.to) ? sp.to : today;
 
-  const [purchases, products, wallets, dues, vendors] = await Promise.all([
+  const [purchases, products, wallets, dues, vendors, draftRows] = await Promise.all([
     prisma.purchase.findMany({
       where: {
         purchaseDate: { gte: new Date(`${from}T00:00:00.000Z`), lte: new Date(`${to}T00:00:00.000Z`) },
@@ -38,6 +40,7 @@ export default async function PurchasesPage({
       take: LIST_LIMIT + 1,
       include: {
         items: { include: { product: { select: { name: true, sku: true, unit: true } } } },
+        extraItems: { orderBy: { id: "asc" } },
       },
     }),
     prisma.product.findMany({
@@ -52,7 +55,26 @@ export default async function PurchasesPage({
     }),
     buildPurchaseDues(),
     prisma.vendor.findMany({ orderBy: { name: "asc" }, select: { name: true } }),
+    // 20 Dec 2026 — saved requirement sheets / purchase drafts.
+    prisma.purchaseDraft.findMany({ orderBy: { updatedAt: "desc" }, take: 100 }),
   ]);
+
+  const drafts: PurchaseDraftRow[] = draftRows.map((d) => {
+    const lines = parseDraftLines(d.lines);
+    const extras = parseDraftExtras(d.extras);
+    const total = [...lines, ...extras].reduce((a, l) => a + (l.unitCost == null ? 0 : l.qty * l.unitCost), 0);
+    return {
+      id: d.id,
+      title: d.title,
+      supplierName: d.supplierName,
+      purchaseDate: d.purchaseDate ? d.purchaseDate.toISOString().slice(0, 10) : null,
+      notes: d.notes,
+      lines,
+      extras,
+      updatedAt: d.updatedAt.toISOString(),
+      total: Math.round(total * 100) / 100,
+    };
+  });
 
   // Cash paid per purchase = Σ linked "Product Purchase" expenses (SPEC §6.3).
   const paidAgg = await prisma.expense.groupBy({
@@ -85,7 +107,17 @@ export default async function PurchasesPage({
         qty: it.qty,
         unitCost: Number(it.unitCost),
         lineTotal: Number(it.lineTotal),
-      })),
+      })).concat(
+        // 20 Dec 2026 — hand-typed extra items (no SKU, never stock).
+        p.extraItems.map((x) => ({
+          sku: "",
+          name: `${x.name} (extra)`,
+          unit: "",
+          qty: x.qty,
+          unitCost: Number(x.unitCost),
+          lineTotal: Number(x.lineTotal),
+        }))
+      ),
     };
   });
 
@@ -114,6 +146,7 @@ export default async function PurchasesPage({
       wallets={walletOptions}
       dues={dues}
       vendorNames={vendors.map((v) => v.name)}
+      drafts={drafts}
     />
   );
 }

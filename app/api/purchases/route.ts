@@ -36,7 +36,20 @@ const bodySchema = z.object({
         unitCost: z.number().min(0),
       })
     )
-    .min(1, "At least one product line is required"),
+    .default([]),
+  // 20 Dec 2026 — things bought that are not in the product list.
+  extras: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1, "Name the extra item").max(200),
+        qty: z.number().int().min(1),
+        unitCost: z.number().min(0),
+      })
+    )
+    .max(100)
+    .default([]),
+  // A draft this purchase came from — deleted once the purchase is saved.
+  draftId: z.number().int().positive().nullable().optional(),
 });
 
 // Purchase entry (SPEC §6.3, Accounts/Admin): stock in + weighted-avg cost +
@@ -45,6 +58,9 @@ export async function POST(req: Request) {
   try {
     const session = await requirePermission("purchases.create");
     const data = bodySchema.parse(await req.json());
+    if (data.items.length === 0 && data.extras.length === 0) {
+      throw new AuthzError(400, "Add at least one product or extra item line");
+    }
 
     const ids = [...new Set(data.items.map((i) => i.productId))];
     if (ids.length !== data.items.length) {
@@ -66,7 +82,10 @@ export async function POST(req: Request) {
     // Payment validation (SPEC §6.3 supplier credit). Total is authoritative
     // server-side; paidAmount must fit within it. Any unpaid balance needs a
     // due date; any cash paid needs an active receiving wallet.
-    const total = round2(data.items.reduce((s, l) => s + l.qty * l.unitCost, 0));
+    const total = round2(
+      data.items.reduce((s, l) => s + l.qty * l.unitCost, 0) +
+        data.extras.reduce((s, l) => s + l.qty * l.unitCost, 0)
+    );
     const paidAmount = round2(data.paidAmount);
     if (paidAmount > total) {
       throw new AuthzError(400, "Amount paid cannot exceed the purchase total");
@@ -94,8 +113,8 @@ export async function POST(req: Request) {
       throw new AuthzError(400, "Set the date the remaining balance is due");
     }
 
-    const purchase = await prisma.$transaction((tx) =>
-      applyPurchase(tx, {
+    const purchase = await prisma.$transaction(async (tx) => {
+      const created = await applyPurchase(tx, {
         supplierName: data.supplierName,
         // @db.Date columns — UTC-midnight, not +06 instants
         purchaseDate: dbDate(data.purchaseDate),
@@ -107,8 +126,12 @@ export async function POST(req: Request) {
         userId: session.user.id,
         transportCost,
         transportWalletId: transportCost > 0 ? data.transportWalletId ?? null : null,
-      })
-    );
+        extras: data.extras,
+      });
+      // The draft it was made from is done (gone already = fine).
+      if (data.draftId) await tx.purchaseDraft.deleteMany({ where: { id: data.draftId } });
+      return created;
+    });
 
     await logAudit({
       userId: session.user.id,
@@ -124,6 +147,8 @@ export async function POST(req: Request) {
         walletId: paidAmount > 0 ? data.walletId ?? null : null,
         dueDate: paidAmount < total ? data.dueDate ?? null : null,
         items: data.items,
+        ...(data.extras.length ? { extras: data.extras } : {}),
+        ...(data.draftId ? { fromDraftId: data.draftId } : {}),
         transportCost,
         transportWalletId: transportCost > 0 ? data.transportWalletId ?? null : null,
       },
