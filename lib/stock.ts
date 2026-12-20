@@ -469,11 +469,16 @@ export async function applyPurchase(
     // expense (not part of the goods' total, paid/due or avg cost).
     transportCost?: number;
     transportWalletId?: number | null;
+    // 20 Dec 2026 — hand-typed lines (not in the product list): part of the
+    // total the supplier is paid, never stock or avg cost.
+    extras?: { name: string; qty: number; unitCost: number }[];
   }
 ) {
   const transportCost = round2(Math.max(opts.transportCost ?? 0, 0));
+  const extras = opts.extras ?? [];
   const totalAmount = round2(
-    opts.lines.reduce((s, l) => s + l.qty * l.unitCost, 0)
+    opts.lines.reduce((s, l) => s + l.qty * l.unitCost, 0) +
+      extras.reduce((s, l) => s + l.qty * l.unitCost, 0)
   );
   const paidNow = round2(Math.min(Math.max(opts.paidAmount ?? totalAmount, 0), totalAmount));
   const status = purchasePaymentStatus(totalAmount, paidNow);
@@ -493,6 +498,14 @@ export async function applyPurchase(
       items: {
         create: opts.lines.map((l) => ({
           productId: l.productId,
+          qty: l.qty,
+          unitCost: round2(l.unitCost),
+          lineTotal: round2(l.qty * l.unitCost),
+        })),
+      },
+      extraItems: {
+        create: extras.map((l) => ({
+          name: l.name,
           qty: l.qty,
           unitCost: round2(l.unitCost),
           lineTotal: round2(l.qty * l.unitCost),

@@ -88,6 +88,16 @@ async function kitLabels(kits: KitRow[]): Promise<Map<number, string>> {
   const live = kits.filter((k) => !k.orphanedAt);
   const labels = new Map<number, string>();
   for (const k of kits) {
+    // 20 Dec 2026 — the order's own kit: what the SE added on the order.
+    if (k.sourceKey === "ORDER#1") {
+      const spec = kitSpec(k);
+      const parts = [
+        spec.photos.PHOTO_L + spec.photos.PHOTO_S > 0 ? "Photo card" : null,
+        spec.cards.length > 0 ? "Wishing card" : null,
+      ].filter(Boolean);
+      labels.set(k.id, `${parts.join(" + ") || "Photos & cards"} — added on the order`);
+      continue;
+    }
     const name = kitName(k);
     const root = /^K(\d+)\./.exec(k.sourceKey);
     // "· Probashi Combo" — not repeated when the kit is that package's own.

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { requirePagePermission } from "@/lib/page-auth";
 import {
@@ -46,8 +47,9 @@ const SHIPPING_LIMIT = 200;
 const PACKING_TABS: PackingTab[] = ["ready", "waiting", "packed", "courier", "returns"];
 
 // The fields every after-packing row shows — names, picks, recipient, area,
-// the courier's side of the parcel. No money (the COD is added for Packed
-// rows only: it is what the courier collects, printed on the invoice too).
+// the courier's side of the parcel. The only money is the COD (what the
+// courier collects, printed on the invoice too) — 20 Dec 2026: on every tab,
+// per order and as a tab total.
 const shippingSelect = {
   id: true,
   orderNo: true,
@@ -185,6 +187,21 @@ export default async function PackingQueuePage({
     getSteadfastIntegration(),
   ]);
 
+  // 20 Dec 2026 — the COD total of each after-packing tab, counted in the
+  // database so a capped list (200 rows) still shows the whole tab's total.
+  const codSum = (where: Prisma.OrderWhereInput) =>
+    prisma.order
+      .aggregate({ where, _sum: { codAmount: true } })
+      .then((r) => Number(r._sum.codAmount ?? 0));
+  const [packedCod, courierCod, returnsCod] = await Promise.all([
+    codSum({ status: "PACKED" }),
+    codSum({ status: { in: COURIER_STATUSES } }),
+    codSum({
+      status: "RETURNED",
+      OR: [{ shipment: { is: null } }, { shipment: { is: { returnReceivedAt: null } } }],
+    }),
+  ]);
+
   // Who printed — one lookup for the whole queue.
   const printerIds = [
     ...new Set(
@@ -316,6 +333,7 @@ export default async function PackingQueuePage({
         o.requestedDeliveryDate.toISOString().slice(0, 10) <= tomorrow,
       notes: o.notes,
       courierNote: o.courierNote,
+      codAmount: Number(o.codAmount),
       items: o.items.map((it) => {
         const picks =
           (it.choiceSelections as StoredChoiceSelection[] | null) ?? [];
@@ -378,7 +396,7 @@ export default async function PackingQueuePage({
 
   const toShipping = (
     o: (typeof packedRows)[number],
-    withCod: boolean
+    withPrint: boolean
   ): ShippingOrder => ({
     id: o.id,
     orderNo: o.orderNo,
@@ -397,8 +415,8 @@ export default async function PackingQueuePage({
       const name = it.product?.name ?? it.package?.name ?? it.customName ?? "(custom)";
       return `${it.qty} × ${name}${picks.length > 0 ? ` (${picks.map((p) => p.name).join(", ")})` : ""}`;
     }),
-    codAmount: withCod ? Number(o.codAmount) : null,
-    print: withCod ? orderPrintStatus(o.printKits, (id) => printers.get(id) ?? null) : null,
+    codAmount: Number(o.codAmount),
+    print: withPrint ? orderPrintStatus(o.printKits, (id) => printers.get(id) ?? null) : null,
     shipment: o.shipment
       ? {
           id: o.shipment.id,
@@ -447,6 +465,7 @@ export default async function PackingQueuePage({
         courier: courierRows.length > SHIPPING_LIMIT,
         returns: returnRows.length > SHIPPING_LIMIT,
       }}
+      codTotals={{ packed: packedCod, courier: courierCod, returns: returnsCod }}
       initialTab={initialTab}
       canShip={courierAccess != null}
       steadfastEnabled={steadfastEnabled}

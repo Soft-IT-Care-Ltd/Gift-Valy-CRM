@@ -140,8 +140,11 @@ export default async function OrderDetailPage({
       stuckRedDays={stuckThresholds.redDays}
       nowMs={Date.now()}
       printSection={
-        printKits.length > 0 && printSizes ? (
+        // 20 Dec 2026 — shown also with no kit yet, so the SE can add the
+        // order's own Photo card / Wishing card here.
+        printSizes && (printKits.length > 0 || canEditPrintAt(order.status, permissions)) ? (
           <OrderPrintKits
+            orderId={order.id}
             initialKits={printKits}
             sizes={printSizes}
             canEdit={canEditPrintAt(order.status, permissions)}

@@ -42,8 +42,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { WebsitePanel, useWebsiteForm } from "./website-panel";
 import { WebsiteBulkBar, WebsiteCell, WebsiteFilterTabs, matchesWebsiteFilter, type WebsiteFilter } from "./website-list";
 import type { WebsiteValues } from "@/lib/catalog-website-shape";
-import { describePrintKit, type PrintKitSpec } from "@/lib/print-kit";
-import { PrintKitFields, usePrintKitForm } from "./print-kit-fields";
+import type { PrintKitSpec } from "@/lib/print-kit";
 
 export interface ProductComponentRow {
   componentId: number;
@@ -147,7 +146,6 @@ export function ProductsClient({
   const [chargeOutside, setChargeOutside] = useState("0");
   const [componentLines, setComponentLines] = useState<ComponentLine[]>([]);
   // PHOTO_PRINT PP-2 — "This product needs customer photos / cards".
-  const kit = usePrintKitForm();
 
   const isComponent = productType === "COMPONENT";
 
@@ -169,7 +167,6 @@ export function ProductsClient({
     setChargeSub("0");
     setChargeOutside("0");
     setComponentLines([]);
-    kit.load(null);
     setDialogOpen(true);
   }
 
@@ -196,11 +193,8 @@ export function ProductsClient({
         qty: String(c.qty),
       }))
     );
-    kit.load(p.printKit);
     setDialogOpen(true);
   }
-
-  const kitPayload: PrintKitSpec | null = isComponent ? null : kit.payload;
 
   const validComponents = componentLines.filter(
     (l) => l.componentId !== "" && Number(l.qty) >= 1
@@ -231,7 +225,9 @@ export function ProductsClient({
             componentId: Number(l.componentId),
             qty: Number(l.qty),
           })),
-      printKit: kitPayload,
+      // 20 Dec 2026 — no print kit here any more: the SE adds a Photo card /
+      // Wishing card on the order. printKit is left out, so a stored kit is
+      // kept (the website still reads it) and a new product gets none.
       website: web.payload("product"),
     };
     const res = await fetch(
@@ -427,15 +423,6 @@ export function ProductsClient({
                   )}
                 </TableCell>
                 <TableCell className="text-right text-muted-foreground">
-                  {p.printKit && (
-                    <Badge
-                      variant="outline"
-                      className="mr-1.5 border-primary/40 text-primary"
-                      title={describePrintKit(p.printKit)}
-                    >
-                      Photo kit
-                    </Badge>
-                  )}
                   {p.weightKg == null ? "—" : `${p.weightKg} kg`}
                 </TableCell>
                 <TableCell className="text-right">
@@ -760,12 +747,6 @@ export function ProductsClient({
               </div>
             )}
 
-            {!isComponent && (
-              <PrintKitFields
-                form={kit}
-                hint="The SE uploads the customer's photos and picks the wishing cards on the order; Packing prints them. Every package containing this product inherits it."
-              />
-            )}
             <div className="flex items-center justify-between rounded-md border p-3">
               <div>
                 <Label>Stock tracked</Label>

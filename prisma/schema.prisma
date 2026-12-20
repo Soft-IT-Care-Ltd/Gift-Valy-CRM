@@ -448,10 +448,52 @@ model Purchase {
   createdBy     Int?                  @map("created_by")
   updatedBy     Int?                  @map("updated_by")
 
-  items PurchaseItem[]
+  items      PurchaseItem[]
+  // 20 Dec 2026 — things bought that are not in the product list (typed by
+  // hand). Part of the total the supplier is paid; never stock.
+  extraItems PurchaseExtraItem[]
 
   @@index([purchaseDate])
   @@map("purchases")
+}
+
+// 20 Dec 2026 (owner) — a hand-typed line on a purchase: something bought
+// that is not a product in the catalog. Counts in the purchase total (and so
+// in what is paid / due), never moves stock or any product's avg cost.
+model PurchaseExtraItem {
+  id         Int     @id @default(autoincrement())
+  purchaseId Int     @map("purchase_id")
+  name       String
+  qty        Int
+  unitCost   Decimal @map("unit_cost") @db.Decimal(12, 2)
+  lineTotal  Decimal @map("line_total") @db.Decimal(12, 2)
+
+  purchase Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+
+  @@index([purchaseId])
+  @@map("purchase_extra_items")
+}
+
+// 20 Dec 2026 (owner) — a requirement sheet / purchase kept as a DRAFT: the
+// New purchase form saved without recording anything. No stock, money or
+// expense until it is saved as a purchase (the draft is then deleted).
+// lines = [{ productId, qty, unitCost }], extras = [{ name, qty, unitCost }]
+// (unitCost may be null — price not known yet).
+model PurchaseDraft {
+  id           Int       @id @default(autoincrement())
+  title        String?
+  supplierName String    @default("") @map("supplier_name")
+  purchaseDate DateTime? @map("purchase_date") @db.Date
+  notes        String?
+  lines        Json
+  extras       Json
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  createdBy    Int?      @map("created_by")
+  updatedBy    Int?      @map("updated_by")
+
+  @@index([updatedAt])
+  @@map("purchase_drafts")
 }
 
 model PurchaseItem {

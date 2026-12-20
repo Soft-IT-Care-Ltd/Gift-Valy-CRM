@@ -87,6 +87,8 @@ export interface PackingOrder {
   lateRisk: boolean; // §3 — fixed date due today/tomorrow, still un-packed
   notes: string | null;
   courierNote: string | null;
+  /** 20 Dec 2026 — what the courier collects for this order. */
+  codAmount: number;
   items: {
     name: string;
     isPackage: boolean;
@@ -106,8 +108,8 @@ export type PackingPrint = OrderPrintStatus;
 
 /** ROUND3 R3-3 — an order already packed and on its way. 29 Nov 2026: one
  *  shape for the Packed, With courier and Returns tabs, with the courier's
- *  side of the parcel. No money — except the COD on Packed rows (what the
- *  courier collects, also on the invoice). */
+ *  side of the parcel. No money — except the COD (what the courier
+ *  collects, also on the invoice), on every tab since 20 Dec 2026. */
 export interface ShippingOrder {
   id: number;
   orderNo: string;
@@ -121,8 +123,8 @@ export interface ShippingOrder {
   deliveryDateMode: "ASAP" | "ANY_DAY" | "FIXED";
   requestedDeliveryDate: string | null;
   items: string[];
-  /** Packed rows only (the send dialog shows it); null elsewhere. */
-  codAmount: number | null;
+  /** What the courier collects (the send dialog shows it too). */
+  codAmount: number;
   /** Packed rows only — the photo/card print state (null = no kit). */
   print: PackingPrint | null;
   shipment: ShippingShipment | null;
@@ -205,6 +207,7 @@ export function PackingQueueClient({
   withCourier,
   returns,
   capped,
+  codTotals,
   initialTab,
   canShip,
   steadfastEnabled,
@@ -218,6 +221,9 @@ export function PackingQueueClient({
   withCourier: ShippingOrder[];
   returns: ShippingOrder[];
   capped: { packed: boolean; courier: boolean; returns: boolean };
+  /** 20 Dec 2026 — the whole tab's COD (counted in the database, so a capped
+   *  list still shows the full total). */
+  codTotals: { packed: number; courier: number; returns: number };
   initialTab: PackingTab;
   /** 29 Nov 2026 — courier.ship / courier.manage: send to Steadfast + sync. */
   canShip: boolean;
@@ -268,6 +274,20 @@ export function PackingQueueClient({
     courier: `${withCourier.length}${capped.courier ? "+" : ""}`,
     returns: `${returns.length}${capped.returns ? "+" : ""}`,
   };
+
+  // 20 Dec 2026 — the COD total of every tab, shown above the list.
+  const sumCod = (rows: { codAmount: number }[]) =>
+    Math.round(rows.reduce((a, o) => a + o.codAmount, 0) * 100) / 100;
+  const tabCod: Record<PackingTab, { orders: number; cod: number }> = {
+    ready: { orders: readyQueue.length, cod: sumCod(readyQueue) },
+    waiting: { orders: waitingQueue.length, cod: sumCod(waitingQueue) },
+    packed: { orders: packed.length, cod: codTotals.packed },
+    courier: { orders: withCourier.length, cod: codTotals.courier },
+    returns: { orders: returns.length, cod: codTotals.returns },
+  };
+  const selectedCod = sumCod(
+    (isQueueTab ? cards : tabRows!).filter((o) => selected.has(o.id))
+  );
 
   function switchTab(next: PackingTab) {
     setTab(next);
@@ -475,6 +495,24 @@ export function PackingQueueClient({
         )}
       </div>
 
+      {/* 20 Dec 2026 — the tab's total COD, and the selected orders' COD. */}
+      {tabCod[tab].orders > 0 && (
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+          <span>
+            মোট COD / Total COD:{" "}
+            <span className="font-semibold">{money(tabCod[tab].cod)}</span>
+          </span>
+          <span className="text-muted-foreground">
+            {counts[tab]} order{tabCod[tab].orders === 1 ? "" : "s"}
+          </span>
+          {selectedIds.length > 0 && (
+            <span className="text-muted-foreground">
+              Selected ({selectedIds.length}): <span className="font-medium text-foreground">{money(selectedCod)}</span>
+            </span>
+          )}
+        </div>
+      )}
+
       {tab === "packed" && canShip && !steadfastEnabled && packed.length > 0 && (
         <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
           The Steadfast integration is switched off, so orders can&apos;t be sent from here.
@@ -503,13 +541,11 @@ export function PackingQueueClient({
                     <TableHead>To</TableHead>
                     <TableHead>Items</TableHead>
                     {tab === "packed" ? (
-                      <>
-                        <TableHead>Deliver</TableHead>
-                        <TableHead className="text-right">COD</TableHead>
-                      </>
+                      <TableHead>Deliver</TableHead>
                     ) : (
                       <TableHead>Courier</TableHead>
                     )}
+                    <TableHead className="text-right">COD</TableHead>
                     <TableHead />
                   </TableRow>
                 </TableHeader>
@@ -570,19 +606,17 @@ export function PackingQueueClient({
                         )}
                       </TableCell>
                       {tab === "packed" ? (
-                        <>
-                          <TableCell className="text-sm whitespace-nowrap">
-                            {deliverLabel(o)}
-                          </TableCell>
-                          <TableCell className="text-right text-sm whitespace-nowrap">
-                            {money(o.codAmount ?? 0)}
-                          </TableCell>
-                        </>
+                        <TableCell className="text-sm whitespace-nowrap">
+                          {deliverLabel(o)}
+                        </TableCell>
                       ) : (
                         <TableCell>
                           <CourierCell s={o.shipment} />
                         </TableCell>
                       )}
+                      <TableCell className="text-right text-sm font-medium whitespace-nowrap">
+                        {money(o.codAmount)}
+                      </TableCell>
                       <TableCell className="text-right">
                         <div className="flex justify-end gap-2">
                           {tab === "packed" && canSend && (
@@ -692,6 +726,9 @@ export function PackingQueueClient({
                     SE: {o.salesExecutiveName}
                   </Badge>
                   {shortage && <Badge variant="destructive">Waiting for stock</Badge>}
+                  <Badge variant="outline" className="font-semibold">
+                    COD {money(o.codAmount)}
+                  </Badge>
                   {/* Delivery timing (CORRECTIONS Orders §1): fixed dates are
                       highlighted — pack these in the right priority order. */}
                   {o.deliveryDateMode === "FIXED" && o.requestedDeliveryDate && (
