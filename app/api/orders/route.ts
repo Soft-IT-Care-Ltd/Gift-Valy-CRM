@@ -25,7 +25,12 @@ import {
 import { upsertRecipientOccasions } from "@/lib/occasions";
 import { syncReservations } from "@/lib/stock";
 import { leadScopeWhere } from "@/lib/leads";
-import { syncPrintKits } from "@/lib/print-kits";
+import {
+  orderAddonSpec,
+  orderPrintAddonSchema,
+  setOrderAddonKit,
+  syncPrintKits,
+} from "@/lib/print-kits";
 import {
   attachPrint,
   preparePrintAttach,
@@ -82,6 +87,11 @@ export async function POST(req: Request) {
     // and card renders are made here, before the transaction (a too-long card
     // refuses the save); attachPrint links them inside it.
     const printKits = printKitsPayloadSchema.optional().parse(body?.printKits);
+    // 20 Dec 2026 — the order's own Photo card / Wishing card (optional).
+    const printAddon = orderPrintAddonSchema.nullable().optional().parse(body?.printAddon) ?? null;
+    if (printAddon && orderAddonSpec(printAddon) && !permissions.includes("print.edit")) {
+      throw new AuthzError(403, "Missing permission: print.edit");
+    }
     let preparedPrint: PreparedPrint | null = null;
     if (printKits?.length) {
       if (!permissions.includes("print.edit")) {
@@ -313,8 +323,10 @@ export async function POST(req: Request) {
               },
             });
           }
-          // PHOTO_PRINT PP-2 — a kit per unit of every kit-carrying product.
+          // PHOTO_PRINT PP-2 — kits matched to the lines (20 Dec 2026: a new
+          // CRM order gets none from its products) + the order's own kit.
           await syncPrintKits(tx, order.id);
+          if (printAddon) await setOrderAddonKit(tx, order.id, printAddon);
           if (preparedPrint) {
             printAttached = await attachPrint(tx, order.id, preparedPrint, session.user.id);
           }
@@ -378,6 +390,7 @@ export async function POST(req: Request) {
           ? { priceFloorOverride: totals.floorBreaches }
           : {}),
         ...(printAttached ? { printAttached } : {}),
+        ...(printAddon && orderAddonSpec(printAddon) ? { printAddon: orderAddonSpec(printAddon) } : {}),
       },
     });
     // SPEC §5: invoice v1 auto-generated on confirmation. Non-fatal — the

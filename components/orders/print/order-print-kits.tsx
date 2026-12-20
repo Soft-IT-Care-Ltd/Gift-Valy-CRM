@@ -4,7 +4,9 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { KitView, OrderPrintStatus } from "@/lib/print-kit";
-import type { PrintSizes } from "@/lib/print-layouts";
+import type { CardSlot, PrintSizes } from "@/lib/print-layouts";
+import { Checkbox } from "@/components/ui/checkbox";
+import { toast } from "sonner";
 import { KitPanel, type KitAdapter, type PanelKit } from "./kit-panel";
 import { uploadWithProgress } from "./upload";
 import { PrintBar } from "./print-bar";
@@ -47,7 +49,62 @@ async function call(url: string, method: string, body?: unknown): Promise<KitVie
   return data.kits;
 }
 
+/** Same value as lib/print-kits ORDER_KIT_KEY (that file is server-only). */
+const ORDER_KIT_KEY = "ORDER#1";
+
+/** 20 Dec 2026 — tick the order's own Photo card / Wishing card. */
+function AddonPicker({
+  orderId,
+  ownKit,
+  onKits,
+}: {
+  orderId: number;
+  ownKit: KitView | undefined;
+  onKits: (kits: KitView[]) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const photos = !!ownKit && ownKit.spec.photos.PHOTO_L + ownKit.spec.photos.PHOTO_S > 0;
+  const cards = ownKit?.spec.cards ?? [];
+  async function save(next: { photos: boolean; cards: CardSlot[] }) {
+    setBusy(true);
+    try {
+      onKits(await call(`/api/print/orders/${orderId}/addon`, "PUT", next));
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const toggleCard = (slot: CardSlot, on: boolean) =>
+    save({ photos, cards: on ? [...new Set([...cards, slot])] : cards.filter((c) => c !== slot) });
+  return (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-md border p-3 text-sm">
+      <label className="flex items-center gap-2">
+        <Checkbox checked={photos} disabled={busy} onCheckedChange={(v) => save({ photos: v === true, cards })} />
+        ফটো কার্ড / Photo card
+      </label>
+      <label className="flex items-center gap-2">
+        <Checkbox
+          checked={cards.includes("CARD_1")}
+          disabled={busy}
+          onCheckedChange={(v) => toggleCard("CARD_1", v === true)}
+        />
+        উইশিং কার্ড (বড়) / Wishing card — big
+      </label>
+      <label className="flex items-center gap-2">
+        <Checkbox
+          checked={cards.includes("CARD_2")}
+          disabled={busy}
+          onCheckedChange={(v) => toggleCard("CARD_2", v === true)}
+        />
+        উইশিং কার্ড (ছোট) / Wishing card — small
+      </label>
+    </div>
+  );
+}
+
 export function OrderPrintKits({
+  orderId,
   initialKits,
   sizes,
   canEdit,
@@ -55,6 +112,7 @@ export function OrderPrintKits({
   locked,
   print,
 }: {
+  orderId: number;
   initialKits: KitView[];
   sizes: PrintSizes;
   canEdit: boolean;
@@ -79,7 +137,23 @@ export function OrderPrintKits({
     setKitsState(next);
     router.refresh();
   };
-  if (kits.length === 0) return null;
+  const ownKit = kits.find((k) => k.sourceKey === ORDER_KIT_KEY);
+  const picker = canEdit ? <AddonPicker orderId={orderId} ownKit={ownKit} onKits={setKits} /> : null;
+  if (kits.length === 0) {
+    if (!picker) return null;
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>ছবি ও কার্ড / Photos &amp; cards (optional)</CardTitle>
+          <CardDescription>
+            কাস্টমার চাইলে টিক দিন — শুধু ফটো কার্ড, শুধু উইশিং কার্ড, বা দুটোই / Tick what the customer
+            wants: only a Photo card, only a Wishing card, or both.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>{picker}</CardContent>
+      </Card>
+    );
+  }
 
   const adapter: KitAdapter = {
     async upload(kit, file, name, target, onProgress) {
@@ -128,6 +202,7 @@ export function OrderPrintKits({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {picker}
         {print && (
           <PrintBar
             orderId={print.orderId}

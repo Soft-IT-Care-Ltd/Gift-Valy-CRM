@@ -1,4 +1,6 @@
 import { Prisma } from "@prisma/client";
+import { z } from "zod";
+import { AuthzError } from "./authz";
 import {
   packagePrintKitNeeds,
   productPrintKitNeeds,
@@ -6,7 +8,8 @@ import {
   type BomCatalog,
 } from "./bom";
 import { loadBomCatalog } from "./bom-db";
-import { kitProgress, normalizePrintKit, type PrintKitSpec } from "./print-kit";
+import { DEFAULT_PRINT_KIT, kitProgress, normalizePrintKit, type PrintKitSpec } from "./print-kit";
+import type { CardSlot } from "./print-layouts";
 
 // ============ PHOTO_PRINT.md PP-2 — print kits on an order ============
 //
@@ -85,6 +88,87 @@ export function desiredPrintKits(
   return kits;
 }
 
+// ---------- 20 Dec 2026 — the order's own Photo card / Wishing card ----------
+//
+// Owner, 20 Dec 2026: photos and wishing cards are no longer set per product;
+// the Sales Executive adds them on the order, as an option of the order: a
+// Photo card, a Wishing card, both or neither. That is ONE kit per order with
+// source_key ORDER_KIT_KEY and neither product nor package. It is never
+// derived from the order's lines, so syncPrintKits leaves it alone.
+
+export const ORDER_KIT_KEY = "ORDER#1";
+
+export const isOrderKitKey = (key: string) => key === ORDER_KIT_KEY;
+
+/** What the SE picks on the order: photos on/off and which wishing cards. */
+export const orderPrintAddonSchema = z.object({
+  photos: z.boolean(),
+  cards: z.array(z.enum(["CARD_1", "CARD_2"])).max(2),
+});
+export type OrderPrintAddon = z.infer<typeof orderPrintAddonSchema>;
+
+/** The addon → the kit spec. Photos are the frame's maximum (10 big + 4
+ *  small, the old Customize Chocolate Box kit); fewer photos still print.
+ *  Null = nothing picked. */
+export function orderAddonSpec(addon: OrderPrintAddon): PrintKitSpec | null {
+  return normalizePrintKit({
+    photos: addon.photos ? DEFAULT_PRINT_KIT.photos : { PHOTO_L: 0, PHOTO_S: 0 },
+    cards: addon.cards,
+  });
+}
+
+/** Creates or changes the order's own kit (inside the caller's transaction).
+ *  Refuses to drop a part that already holds photos or cards — those are
+ *  removed on the kit first. Removing everything deletes an empty kit. */
+export async function setOrderAddonKit(
+  tx: Prisma.TransactionClient,
+  orderId: number,
+  addon: OrderPrintAddon
+): Promise<{ kitId: number | null; before: PrintKitSpec | null; after: PrintKitSpec | null }> {
+  const spec = orderAddonSpec(addon);
+  const existing = await tx.orderPrintKit.findUnique({
+    where: { orderId_sourceKey: { orderId, sourceKey: ORDER_KIT_KEY } },
+    select: {
+      id: true,
+      spec: true,
+      photos: { select: { id: true } },
+      cards: { select: { slot: true } },
+    },
+  });
+  const before = existing ? normalizePrintKit(existing.spec) : null;
+  if (!existing) {
+    if (!spec) return { kitId: null, before, after: null };
+    const kit = await tx.orderPrintKit.create({
+      data: { orderId, sourceKey: ORDER_KIT_KEY, spec: spec as unknown as Prisma.InputJsonValue },
+      select: { id: true },
+    });
+    return { kitId: kit.id, before, after: spec };
+  }
+  if (!spec?.photos.PHOTO_L && !spec?.photos.PHOTO_S && existing.photos.length > 0) {
+    throw new AuthzError(
+      400,
+      "আগে ছবিগুলো মুছুন, তারপর ফটো কার্ড বাদ দিন / Remove the photos first, then turn the Photo card off"
+    );
+  }
+  const keptCards = spec?.cards ?? [];
+  if (existing.cards.some((c) => !keptCards.includes(c.slot as CardSlot))) {
+    throw new AuthzError(
+      400,
+      "আগে কার্ডটা মুছুন, তারপর বাদ দিন / Clear that wishing card first, then turn it off"
+    );
+  }
+  if (!spec) {
+    await tx.orderPrintKit.delete({ where: { id: existing.id } });
+    return { kitId: null, before, after: null };
+  }
+  await tx.orderPrintKit.update({
+    where: { id: existing.id },
+    data: { spec: spec as unknown as Prisma.InputJsonValue, orphanedAt: null },
+  });
+  await refreshKit(tx, existing.id);
+  return { kitId: existing.id, before, after: spec };
+}
+
 /**
  * Brings the order's kits in line with its current items — call inside the
  * same transaction that wrote the items (order create, every edit path).
@@ -98,7 +182,12 @@ export function desiredPrintKits(
 export async function syncPrintKits(
   tx: Prisma.TransactionClient,
   orderId: number,
-  catalog?: BomCatalog
+  catalog?: BomCatalog,
+  /** 20 Dec 2026 — create NEW kits from the products' stored kits. Only the
+   *  website does (its Customize section still reads them); in the CRM the SE
+   *  adds the order's own kit instead, and an existing product kit is only
+   *  kept (matched back), never added. */
+  opts: { createFromCatalog?: boolean } = {}
 ): Promise<{ created: number; removed: number; moved: number; orphaned: number }> {
   const [items, existing] = await Promise.all([
     tx.orderItem.findMany({
@@ -113,12 +202,17 @@ export async function syncPrintKits(
       },
     }),
     tx.orderPrintKit.findMany({
-      where: { orderId },
       orderBy: { id: "asc" },
+      // The order's own kit (ORDER_KIT_KEY) is not the lines' business.
+      where: { orderId, sourceKey: { not: ORDER_KIT_KEY } },
       select: { id: true, sourceKey: true, productId: true, packageId: true, status: true, photoCount: true, cardCount: true, orphanedAt: true },
     }),
   ]);
-  const desired = desiredPrintKits(catalog ?? (await loadBomCatalog(tx)), items);
+  const derived = desiredPrintKits(catalog ?? (await loadBomCatalog(tx)), items);
+  const existingKeys = new Set(existing.map((k) => k.sourceKey));
+  const desired = opts.createFromCatalog
+    ? derived
+    : derived.filter((k) => existingKeys.has(k.sourceKey));
   const want = new Set(desired.map((k) => k.sourceKey));
   const have = new Set(existing.map((k) => k.sourceKey));
 

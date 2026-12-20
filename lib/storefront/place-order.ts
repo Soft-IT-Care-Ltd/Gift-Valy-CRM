@@ -289,7 +289,9 @@ async function placeInTx(tx: Tx, input: CheckedOrderRequest, ctx: Ctx): Promise<
   });
 
   // 13. Print kits (Customize Chocolate Box): the photos come later on WhatsApp.
-  await syncPrintKits(tx, order.id, catalog);
+  // The website still builds kits from the products' stored kits (its
+  // Customize section reads them) — 20 Dec 2026, the CRM no longer does.
+  await syncPrintKits(tx, order.id, catalog, { createFromCatalog: true });
 
   // 14. History, 15. the bell, 16. the audit row.
   await tx.orderStatusHistory.create({

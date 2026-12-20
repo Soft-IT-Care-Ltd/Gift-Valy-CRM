@@ -1,26 +1,31 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { KitPhotoView, PrintKitSpec } from "@/lib/print-kit";
-import type { PrintSizes } from "@/lib/print-layouts";
+import type { CardSlot, PrintSizes } from "@/lib/print-layouts";
+import { Checkbox } from "@/components/ui/checkbox";
+import { DEFAULT_PRINT_KIT } from "@/lib/print-kit";
 import { KitPanel, type KitAdapter, type PanelCard, type PanelKit } from "./kit-panel";
 import { loadCardLibrary } from "./card-picker";
 import { uploadWithProgress } from "./upload";
 
 // PHOTO_PRINT.md PP-4 — "C2 · Photos & cards" on the NEW order form. The
 // order doesn't exist yet, so photos upload "staged" under this form's token
-// and cards are kept here; saving the order sends them as `printKits`, keyed
-// by the source keys /api/print/kits-preview gives for the current lines
-// (the server gives the saved kits the same keys).
+// and cards are kept here; saving the order sends them as `printKits`.
+//
+// 20 Dec 2026 (owner) — no longer driven by the products on the order: the
+// SE ticks a Photo card and/or a Wishing card for ANY order. That is the
+// order's own kit, sent as `printAddon`, with the key ORDER_KIT_KEY.
 
-export interface FormItemForPrint {
-  itemType: "PRODUCT" | "PACKAGE";
-  productId: number | null;
-  packageId: number | null;
-  qty: number;
-  choiceSelections: Record<string, number> | null;
+/** Same value as lib/print-kits ORDER_KIT_KEY (that file is server-only). */
+const ORDER_KIT_KEY = "ORDER#1";
+
+/** What the SE picked — the body's `printAddon`. */
+export interface PrintAddonPayload {
+  photos: boolean;
+  cards: CardSlot[];
 }
 
 interface PreviewKit {
@@ -52,46 +57,57 @@ function newToken(): string {
 const hasContent = (c?: Content) => !!c && (c.photos.length > 0 || c.cards.length > 0);
 
 export function OrderFormPrint({
-  items,
   sizes,
   onChange,
 }: {
-  items: FormItemForPrint[];
   sizes: PrintSizes;
-  /** The payload for POST /api/orders + whether uploads are still running. */
-  onChange: (payload: PrintKitsPayload[], uploading: boolean) => void;
+  /** The payload for POST /api/orders (cards and photos, plus what was
+   *  ticked) + whether uploads are still running. */
+  onChange: (payload: PrintKitsPayload[], addon: PrintAddonPayload | null, uploading: boolean) => void;
 }) {
   const [token] = useState(newToken);
-  const [kits, setKits] = useState<PreviewKit[]>([]);
+  const [wantPhotos, setWantPhotos] = useState(false);
+  const [wantCards, setWantCards] = useState<CardSlot[]>([]);
   const [content, setContent] = useState<Record<string, Content>>({});
   const [uploading, setUploading] = useState(0);
   const [tab, setTab] = useState(0);
   const prevKits = useRef<PreviewKit[]>([]);
 
-  // Which kits the current lines need — debounced.
-  const itemsKey = JSON.stringify(items);
-  useEffect(() => {
-    const ctrl = new AbortController();
-    const t = setTimeout(async () => {
-      try {
-        const res = await fetch("/api/print/kits-preview", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items }),
-          signal: ctrl.signal,
-        });
-        if (!res.ok) return;
-        setKits((await res.json()).kits as PreviewKit[]);
-      } catch {
-        // aborted / offline — keep the last answer
-      }
-    }, 500);
-    return () => {
-      clearTimeout(t);
-      ctrl.abort();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [itemsKey]);
+  // The order's own kit — only when something is ticked.
+  const kits: PreviewKit[] = useMemo(() => {
+    if (!wantPhotos && wantCards.length === 0) return [];
+    const parts = [wantPhotos ? "Photo card" : null, wantCards.length ? "Wishing card" : null].filter(Boolean);
+    return [
+      {
+        sourceKey: ORDER_KIT_KEY,
+        productId: null,
+        packageId: null,
+        label: parts.join(" + "),
+        spec: {
+          photos: wantPhotos ? DEFAULT_PRINT_KIT.photos : { PHOTO_L: 0, PHOTO_S: 0 },
+          cards: (["CARD_1", "CARD_2"] as CardSlot[]).filter((c) => wantCards.includes(c)),
+        },
+      },
+    ];
+  }, [wantPhotos, wantCards]);
+  const addon: PrintAddonPayload | null = kits.length ? { photos: wantPhotos, cards: kits[0].spec.cards } : null;
+
+  // A part with content can't be turned off — remove its photos/card first.
+  const own = content[ORDER_KIT_KEY];
+  function togglePhotos(on: boolean) {
+    if (!on && (own?.photos.length ?? 0) > 0) {
+      toast.error("আগে ছবিগুলো মুছুন / Remove the photos first");
+      return;
+    }
+    setWantPhotos(on);
+  }
+  function toggleCard(slot: CardSlot, on: boolean) {
+    if (!on && own?.cards.some((c) => c.slot === slot)) {
+      toast.error("আগে কার্ডটা মুছুন / Clear that card first");
+      return;
+    }
+    setWantCards((cur) => (on ? [...new Set([...cur, slot])] : cur.filter((c) => c !== slot)));
+  }
 
   // A kit that disappeared (line changed) hands its photos/cards to a new kit
   // of the same product; with none, its staged photos are discarded.
@@ -136,11 +152,35 @@ export function OrderFormPrint({
         photos: content[k.sourceKey].photos.map((p) => ({ id: p.id, slot: p.slot, position: p.position, crop: p.crop })),
         cards: content[k.sourceKey].cards.map((c) => ({ slot: c.slot, choice: c.choice })),
       }));
-    onChange(payload, uploading > 0);
+    onChange(payload, addon, uploading > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kits, content, uploading]);
 
-  if (kits.length === 0) return null;
+  const picker = (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-md border p-3 text-sm">
+      <label className="flex items-center gap-2">
+        <Checkbox checked={wantPhotos} onCheckedChange={(v) => togglePhotos(v === true)} />
+        ফটো কার্ড / Photo card
+        <span className="text-xs text-muted-foreground">
+          (up to {DEFAULT_PRINT_KIT.photos.PHOTO_L} big + {DEFAULT_PRINT_KIT.photos.PHOTO_S} small photos)
+        </span>
+      </label>
+      <label className="flex items-center gap-2">
+        <Checkbox
+          checked={wantCards.includes("CARD_1")}
+          onCheckedChange={(v) => toggleCard("CARD_1", v === true)}
+        />
+        উইশিং কার্ড (বড়) / Wishing card — big
+      </label>
+      <label className="flex items-center gap-2">
+        <Checkbox
+          checked={wantCards.includes("CARD_2")}
+          onCheckedChange={(v) => toggleCard("CARD_2", v === true)}
+        />
+        উইশিং কার্ড (ছোট) / Wishing card — small
+      </label>
+    </div>
+  );
 
   const update = (key: string, fn: (c: Content) => Content) =>
     setContent((all) => ({ ...all, [key]: fn(all[key] ?? { photos: [], cards: [] }) }));
@@ -205,6 +245,21 @@ export function OrderFormPrint({
     },
   };
 
+  if (kits.length === 0) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>C2 · ছবি ও কার্ড / Photos &amp; cards (optional)</CardTitle>
+          <CardDescription>
+            কাস্টমার চাইলে টিক দিন — শুধু ফটো কার্ড, শুধু উইশিং কার্ড, বা দুটোই / Tick what the customer
+            wants: only a Photo card, only a Wishing card, or both.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>{picker}</CardContent>
+      </Card>
+    );
+  }
+
   const current = kits[Math.min(tab, kits.length - 1)];
   const panel: PanelKit = {
     key: current.sourceKey,
@@ -217,13 +272,14 @@ export function OrderFormPrint({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>C2 · ছবি ও কার্ড / Photos &amp; cards</CardTitle>
+        <CardTitle>C2 · ছবি ও কার্ড / Photos &amp; cards (optional)</CardTitle>
         <CardDescription>
           ছবি পরে দিলেও অর্ডার সেভ করা যাবে — অর্ডার পেজে বাকি ছবি দিন / The order can be saved with
           photos missing — add the rest on the order page later.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {picker}
         {kits.length > 1 && (
           <div className="flex gap-1 overflow-x-auto border-b">
             {kits.map((k, i) => {

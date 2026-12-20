@@ -15,7 +15,7 @@ import {
   type BomPackage,
   type BomProduct,
 } from "../lib/bom";
-import { desiredPrintKits, type OrderLineForKits } from "../lib/print-kits";
+import { desiredPrintKits, orderAddonSpec, type OrderLineForKits } from "../lib/print-kits";
 import {
   DEFAULT_PRINT_KIT,
   PRINT_KIT_MAX,
@@ -555,5 +555,27 @@ describe("PP-4 kit progress + the order-list badge", () => {
     assert.equal(orderPrintSummary([k("PRINTED", 12, 2)])?.state, "PRINTED");
     assert.equal(orderPrintSummary([k("PRINTED", 14, 2)])?.state, "PRINTED");
     assert.equal(orderPrintSummary([k("PRINTED", 14, 2), k("CHANGED_AFTER_PRINT", 14, 2)])?.state, "CHANGED_AFTER_PRINT");
+  });
+});
+
+// 20 Dec 2026 — the order's own Photo card / Wishing card.
+describe("order addon kit (20 Dec 2026)", () => {
+  test("photo card only = the frame's photos, no cards", () => {
+    assert.deepEqual(orderAddonSpec({ photos: true, cards: [] }), {
+      photos: { PHOTO_L: 10, PHOTO_S: 4 },
+      cards: [],
+    });
+  });
+  test("wishing card only = no photos, just the chosen cards", () => {
+    assert.deepEqual(orderAddonSpec({ photos: false, cards: ["CARD_2"] }), {
+      photos: { PHOTO_L: 0, PHOTO_S: 0 },
+      cards: ["CARD_2"],
+    });
+  });
+  test("both, cards in slot order", () => {
+    assert.deepEqual(orderAddonSpec({ photos: true, cards: ["CARD_2", "CARD_1"] })?.cards, ["CARD_1", "CARD_2"]);
+  });
+  test("nothing ticked = no kit", () => {
+    assert.equal(orderAddonSpec({ photos: false, cards: [] }), null);
   });
 });

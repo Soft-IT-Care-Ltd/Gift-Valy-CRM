@@ -49,7 +49,7 @@ import { WALLET_TYPE_LABELS, type WalletOption } from "@/lib/wallet";
 import type { PrintSizes } from "@/lib/print-layouts";
 import {
   OrderFormPrint,
-  type FormItemForPrint,
+  type PrintAddonPayload,
   type PrintKitsPayload,
 } from "@/components/orders/print/order-form-print";
 
@@ -217,6 +217,7 @@ export function OrderForm({
   const [saving, setSaving] = useState(false);
   // PHOTO_PRINT PP-4 — staged photos + chosen cards (create mode).
   const [printKits, setPrintKits] = useState<PrintKitsPayload[]>([]);
+  const [printAddon, setPrintAddon] = useState<PrintAddonPayload | null>(null);
   const [printUploading, setPrintUploading] = useState(false);
 
   // Section A — customer
@@ -543,28 +544,6 @@ export function OrderForm({
     mfsNeedsTxn ||
     (mode === "edit-request" && editReason.trim().length < 3);
 
-  // The lines as /api/print/kits-preview reads them (valid lines only, in order).
-  const printItems: FormItemForPrint[] = useMemo(
-    () =>
-      lines
-        .filter((l) => l.itemId !== "" && Number(l.qty) >= 1)
-        .map((l) => ({
-          itemType: l.itemType,
-          productId: l.itemType === "PRODUCT" ? Number(l.itemId) : null,
-          packageId: l.itemType === "PACKAGE" ? Number(l.itemId) : null,
-          qty: Math.floor(Number(l.qty)),
-          choiceSelections:
-            l.itemType === "PACKAGE"
-              ? Object.fromEntries(
-                  Object.entries(l.selections)
-                    .filter(([, v]) => v !== "")
-                    .map(([k, v]) => [k, Number(v)])
-                )
-              : null,
-        })),
-    [lines]
-  );
-
   async function submit(saveAsDraft = false) {
     if (printUploading) {
       toast.error("ছবি আপলোড শেষ হওয়া পর্যন্ত অপেক্ষা করুন / Wait for the photos to finish uploading");
@@ -634,6 +613,7 @@ export function OrderForm({
           leadId: leadId ?? undefined,
           saveAsDraft,
           printKits: printKits.length ? printKits : undefined,
+          printAddon: printAddon ?? undefined,
         }),
       });
     } else if (mode === "edit") {
@@ -1211,10 +1191,10 @@ export function OrderForm({
       {/* PHOTO_PRINT PP-4 — C2 · Photos & cards (create) / pointer (edit). */}
       {mode === "create" && printSizes && (
         <OrderFormPrint
-          items={printItems}
           sizes={printSizes}
-          onChange={(payload, uploading) => {
+          onChange={(payload, addon, uploading) => {
             setPrintKits(payload);
+            setPrintAddon(addon);
             setPrintUploading(uploading);
           }}
         />

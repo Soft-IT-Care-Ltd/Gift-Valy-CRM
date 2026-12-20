@@ -9,7 +9,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { PrintKitSpec } from "@/lib/print-kit";
-import { PrintKitFields, usePrintKitForm } from "./print-kit-fields";
 import {
   Card,
   CardContent,
@@ -182,7 +181,6 @@ export function PackagesClient({
   const [lines, setLines] = useState<BomLineState[]>([]);
   const [materialLines, setMaterialLines] = useState<MaterialLineState[]>([]);
   // PHOTO_PRINT PP-2 — "This package needs customer photos / cards".
-  const kit = usePrintKitForm();
 
   const productById = new Map(products.map((p) => [p.id, p]));
   // Main BOM picker shows sellable products only; packing materials get their
@@ -215,7 +213,6 @@ export function PackagesClient({
     setChargeOutside("0");
     setLines([emptyLine()]);
     setMaterialLines([]);
-    kit.load(null);
     setDialogOpen(true);
   }
 
@@ -230,7 +227,6 @@ export function PackagesClient({
     setChargeInside(String(pkg.deliveryChargeInsideDhaka));
     setChargeSub(String(pkg.deliveryChargeSubDhaka));
     setChargeOutside(String(pkg.deliveryChargeOutsideDhaka));
-    kit.load(pkg.printKit);
     // Component-only PRODUCT lines are edited in the packing-materials
     // section; everything else stays in the main BOM list.
     const isMaterial = (it: PackageItemRow) =>
@@ -320,7 +316,6 @@ export function PackagesClient({
 
   // Kits one unit already gets from the products inside (the saved package's
   // total minus its own) — shown so a box kit isn't doubled by mistake.
-  const inheritedKits = editing ? editing.printKitUnits - (editing.printKit ? 1 : 0) : 0;
 
   // ROUND3 R3-2 — what the choice extras do to the price: this package's own
   // choice groups plus those inside its sub-packages (qty × per-piece extra).
@@ -362,7 +357,7 @@ export function PackagesClient({
       deliveryChargeInsideDhaka: Number(chargeInside) || 0,
       deliveryChargeSubDhaka: Number(chargeSub) || 0,
       deliveryChargeOutsideDhaka: Number(chargeOutside) || 0,
-      printKit: kit.payload,
+      // 20 Dec 2026 — photos/cards are added on the order now (see products).
       website: web.payload("package"),
       items: [
         ...lines.map((l) => ({
@@ -1131,16 +1126,6 @@ export function PackagesClient({
                 </ul>
               </div>
             )}
-
-            <PrintKitFields
-              form={kit}
-              hint={
-                "The SE uploads the customer's photos and picks the wishing cards on the order; Packing prints them." +
-                (inheritedKits > 0
-                  ? ` This package already gets ${inheritedKits} kit${inheritedKits > 1 ? "s" : ""} from the products inside it — turn this on only for extra photos/cards.`
-                  : "")
-              }
-            />
 
             <WebsitePanel
               kind="package"
